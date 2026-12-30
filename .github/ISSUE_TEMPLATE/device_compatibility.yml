@@ -1,0 +1,52 @@
+name: Device compatibility report
+description: Report compatibility or limitations for a device
+title: "[Compatibility]: "
+labels: ["compatibility", "integration"]
+body:
+  - type: input
+    id: manufacturer
+    attributes:
+      label: Manufacturer
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Exact model
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware revision
+  - type: input
+    id: connection
+    attributes:
+      label: Connection type
+      placeholder: "Ethernet, Wi-Fi, battery, LTE, hub..."
+  - type: checkboxes
+    id: capabilities
+    attributes:
+      label: Tested capabilities
+      options:
+        - label: Discovery
+        - label: Read device state
+        - label: Control device
+        - label: Receive events
+        - label: Live view
+        - label: Continuous recording
+        - label: Event recording
+        - label: microSD playback/download
+  - type: textarea
+    id: results
+    attributes:
+      label: Test results and limitations
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: "Never attach credentials, private footage, serial numbers or private network details."

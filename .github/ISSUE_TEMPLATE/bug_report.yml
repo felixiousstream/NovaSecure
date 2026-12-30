@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a reproducible problem
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include passwords, tokens, private camera URLs, public IP addresses or personal data."
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NovoSecure version or commit
+  - type: input
+    id: environment
+    attributes:
+      label: Linux distribution and architecture
+      placeholder: "e.g. Debian 12, ARM64"
+  - type: textarea
+    id: device
+    attributes:
+      label: Device details (if relevant)
+      description: Manufacturer, exact model, firmware, connection type and whether a hub/cloud account is involved.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant sanitized logs
+      description: Remove secrets and personal information.
