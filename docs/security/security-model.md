@@ -19,14 +19,26 @@ Final permissions should be granular and deny by default.
 
 - Use Argon2id for password hashing.
 - Use secure, HttpOnly and SameSite cookies.
-- Require CSRF protection for cookie-authenticated state-changing requests.
-- Rate-limit login and recovery endpoints.
+- Mark session cookies Secure; serve the dashboard through HTTPS outside localhost.
+- Require the per-session CSRF token in `X-CSRF-Token` for cookie-authenticated
+  state-changing requests; bearer-token clients do not use ambient cookies.
+- Lock login attempts for 15 minutes after five failed attempts for the same normalized email address.
+- Lock monitor PIN verification for five minutes after five failed attempts.
 - Support optional TOTP multi-factor authentication.
 - Provide session revocation and security-event auditing.
 
 ## Device credentials
 
-Device credentials must be encrypted at rest. Access to decrypted credentials should be limited to the integration component that needs them. Never include credentials in logs, error messages, exports or ordinary API responses.
+Tapo account passwords are encrypted at rest with XChaCha20-Poly1305 using
+`NOVOSECURE_SECRETS_KEY`, provisioned outside the repository. The account
+email is authenticated as associated data to prevent moving an encrypted
+password between accounts. Losing or rotating the key without migration
+makes stored credentials unrecoverable. Access to decrypted credentials is
+limited to the Tapo adapter request that needs them. Never include
+credentials in logs, error messages, exports or ordinary API responses.
+
+Other integration credentials are not yet implemented; do not infer that
+they are protected by this Tapo-specific storage path.
 
 ## Network security
 

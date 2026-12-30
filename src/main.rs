@@ -10,11 +10,14 @@ use axum::{
 };
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 use std::time::Instant;
-use tokio_stream::StreamExt;
 use uuid::Uuid;
+
+mod integrations;
 
 #[derive(Clone)]
 struct AppState {
@@ -65,6 +68,7 @@ fn app(database: Option<PgPool>) -> Router {
         )
         .route("/api/v1/auth/login", axum::routing::post(login))
         .route("/api/v1/auth/logout", axum::routing::post(logout))
+        .route("/api/v1/auth/csrf", get(get_csrf_token))
         .route(
             "/api/v1/auth/session-settings",
             get(get_session_settings).put(update_session_settings),
@@ -90,6 +94,10 @@ fn app(database: Option<PgPool>) -> Router {
         .route(
             "/api/v1/integrations/tapo/sync",
             axum::routing::post(sync_tapo_devices),
+        )
+        .route(
+            "/api/v1/integrations/tapo/devices/{id}/power",
+            get(get_tapo_power).put(set_tapo_power),
         )
         .route("/api/v1/devices", get(list_devices).post(create_device))
         .route("/api/v1/devices/{id}", get(get_device))
@@ -118,24 +126,19 @@ async fn dashboard_background() -> impl IntoResponse {
 }
 
 async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> Json<HealthStatus> {
-    let database = if state.database.is_none() {
-        "not_configured"
-    } else if sqlx::query("SELECT 1")
-        .execute(state.database.as_ref().unwrap())
-        .await
-        .is_ok()
-    {
-        "ok"
-    } else {
-        "unavailable"
+    let database = match state.database {
+        None => "not_configured",
+        Some(pool) => {
+            if sqlx::query("SELECT 1").execute(&pool).await.is_ok() {
+                "ok"
+            } else {
+                "unavailable"
+            }
+        }
     };
 
     Json(HealthStatus {
-        status: if database == "ok" || database == "not_configured" {
-            "ok"
-        } else {
-            "degraded"
-        },
+        status: if database == "ok" { "ok" } else { "degraded" },
         version: env!("CARGO_PKG_VERSION"),
         database,
     })
@@ -156,7 +159,7 @@ struct LoginInput {
 
 #[derive(Serialize)]
 struct AuthResponse {
-    session_id: Uuid,
+    csrf_token: Uuid,
     expires_at: chrono::DateTime<Utc>,
 }
 
@@ -165,6 +168,11 @@ fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error>
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
+}
+
+fn dummy_password_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| hash_password("not-a-real-user-password").expect("dummy password hash"))
 }
 
 fn verify_password(password: &str, encoded: &str) -> bool {
@@ -216,6 +224,64 @@ async fn require_session(
     .ok_or(axum::http::StatusCode::UNAUTHORIZED)
 }
 
+async fn require_csrf(
+    pool: &PgPool,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), axum::http::StatusCode> {
+    let bearer_session = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if bearer_session.is_some() {
+        return Ok(());
+    }
+    let session_id = session_id(headers).ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    let token = headers
+        .get("x-csrf-token")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or(axum::http::StatusCode::FORBIDDEN)?;
+    let expected = sqlx::query_scalar::<_, Uuid>(
+        "SELECT csrf_token FROM sessions
+         WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    if token != expected {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct CsrfResponse {
+    csrf_token: Uuid,
+}
+
+async fn get_csrf_token(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<CsrfResponse>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let user_id = require_session(&pool, &headers).await?;
+    let session_id = session_id(&headers).ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    let csrf_token = sqlx::query_scalar::<_, Uuid>(
+        "SELECT csrf_token FROM sessions WHERE id = $1 AND user_id = $2",
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(CsrfResponse { csrf_token }))
+}
+
 async fn bootstrap_owner(
     axum::extract::State(state): axum::extract::State<AppState>,
     Json(input): Json<BootstrapOwner>,
@@ -234,6 +300,10 @@ async fn bootstrap_owner(
         .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut transaction = pool
         .begin()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(784513920)")
+        .execute(&mut *transaction)
         .await
         .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
@@ -279,38 +349,105 @@ async fn login(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-    let user = sqlx::query_as::<_, (Uuid, String)>(
+    let email = input.email.trim().to_lowercase();
+    if email.is_empty() || input.password.is_empty() {
+        return Err(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    let email_digest = digest_value(&email);
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO auth_login_attempts (email_digest)
+         VALUES ($1) ON CONFLICT (email_digest) DO NOTHING",
+    )
+    .bind(&email_digest)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let locked_until = sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
+        "SELECT locked_until
+         FROM auth_login_attempts
+         WHERE email_digest = $1
+         FOR UPDATE",
+    )
+    .bind(&email_digest)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if locked_until.is_some_and(|until| until > Utc::now()) {
+        return Err(axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    let user = sqlx::query_as::<_, (Uuid, Option<String>)>(
         "SELECT id, password_hash
          FROM users
          WHERE email = $1 AND active = TRUE",
     )
-    .bind(input.email.trim().to_lowercase())
-    .fetch_optional(&pool)
+    .bind(&email)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
-    let (user_id, password_hash) = user.ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
-    if !verify_password(&input.password, &password_hash) {
+    let password_hash = match user.as_ref() {
+        Some((_, Some(password_hash))) => password_hash.as_str(),
+        _ => dummy_password_hash(),
+    };
+    let verified = verify_password(&input.password, password_hash);
+    if user.is_none() || !verified {
+        sqlx::query(
+            "UPDATE auth_login_attempts
+             SET failed_attempts = failed_attempts + 1,
+                 locked_until = CASE
+                     WHEN failed_attempts + 1 >= 5 THEN NOW() + INTERVAL '15 minutes'
+                     ELSE NULL
+                 END,
+                 updated_at = NOW()
+             WHERE email_digest = $1",
+        )
+        .bind(&email_digest)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
         return Err(axum::http::StatusCode::UNAUTHORIZED);
     }
+    let (user_id, _) = user.ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    sqlx::query(
+        "UPDATE auth_login_attempts
+         SET failed_attempts = 0, locked_until = NULL, updated_at = NOW()
+         WHERE email_digest = $1",
+    )
+    .bind(&email_digest)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let session_ttl_hours = get_session_ttl_hours(&pool).await?;
     let expires_at = Utc::now() + Duration::hours(session_ttl_hours);
-    let session_id = sqlx::query_scalar::<_, Uuid>(
+    let (session_id, csrf_token) = sqlx::query_as::<_, (Uuid, Uuid)>(
         "INSERT INTO sessions (user_id, expires_at)
          VALUES ($1, $2)
-         RETURNING id",
+         RETURNING id, csrf_token",
     )
     .bind(user_id)
     .bind(expires_at)
-    .fetch_one(&pool)
+    .fetch_one(&mut *transaction)
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::SET_COOKIE,
         format!(
-            "novosecure_session={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            "novosecure_session={session_id}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
             session_ttl_hours * 3600
         )
         .parse()
@@ -319,10 +456,17 @@ async fn login(
     Ok((
         headers,
         Json(AuthResponse {
-            session_id,
+            csrf_token,
             expires_at,
         }),
     ))
+}
+
+fn digest_value(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 async fn logout(
@@ -332,18 +476,19 @@ async fn logout(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-    if let Some(session_id) = session_id(&headers) {
-        sqlx::query("UPDATE sessions SET revoked_at = NOW() WHERE id = $1")
-            .bind(session_id)
-            .execute(&pool)
-            .await
-            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
+    require_session(&pool, &headers).await?;
+    require_csrf(&pool, &headers).await?;
+    let session_id = session_id(&headers).ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    sqlx::query("UPDATE sessions SET revoked_at = NOW() WHERE id = $1")
+        .bind(session_id)
+        .execute(&pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut response_headers = axum::http::HeaderMap::new();
     response_headers.insert(
         axum::http::header::SET_COOKIE,
-        "novosecure_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+        "novosecure_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
             .parse()
             .unwrap(),
     );
@@ -407,6 +552,7 @@ async fn update_session_settings(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
     if !(1..=720).contains(&input.session_ttl_hours) {
         return Err(axum::http::StatusCode::BAD_REQUEST);
@@ -461,28 +607,21 @@ async fn monitoring_status(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
-    let database_ok = sqlx::query("SELECT 1").execute(&pool).await.is_ok();
-
-    let users = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(0);
-    let devices = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(0);
-    let active_sessions = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM sessions
-         WHERE revoked_at IS NULL AND expires_at > NOW()",
+    let (users, devices, active_sessions) = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT
+             (SELECT COUNT(*) FROM users),
+             (SELECT COUNT(*) FROM devices),
+             (SELECT COUNT(*) FROM sessions
+              WHERE revoked_at IS NULL AND expires_at > NOW())",
     )
     .fetch_one(&pool)
     .await
-    .unwrap_or(0);
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(MonitoringStatus {
-        status: if database_ok { "ok" } else { "degraded" },
+        status: "ok",
         uptime_seconds: state.started_at.elapsed().as_secs(),
-        database: if database_ok { "ok" } else { "unavailable" },
+        database: "ok",
         users,
         devices,
         active_sessions,
@@ -533,6 +672,7 @@ async fn complete_setup(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
     let monitors_configured =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM monitors WHERE active = TRUE")
@@ -619,17 +759,8 @@ async fn set_security_mode(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
-    let pin_hash = sqlx::query_scalar::<_, String>(
-        "SELECT pin_hash FROM monitors WHERE id = $1 AND active = TRUE",
-    )
-    .bind(input.monitor_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
-    if !verify_password(&input.pin, &pin_hash) {
-        return Err(axum::http::StatusCode::UNAUTHORIZED);
-    }
+    require_csrf(&pool, &headers).await?;
+    verify_monitor_pin(&pool, input.monitor_id, &input.pin).await?;
     sqlx::query(
         "INSERT INTO system_settings (key, value)
          VALUES ('security_mode', $1)
@@ -680,6 +811,7 @@ async fn doorbell_event(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
+    require_csrf(&pool, &headers).await?;
     let valid_device = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND active = TRUE)",
     )
@@ -713,6 +845,7 @@ async fn alarm_event(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
+    require_csrf(&pool, &headers).await?;
     if let Some(device_id) = input.device_id {
         let valid_device = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND active = TRUE)",
@@ -782,6 +915,14 @@ async fn active_security_events(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
+    sqlx::query(
+        "UPDATE security_events
+         SET status = 'expired'
+         WHERE status = 'active' AND expires_at <= NOW()",
+    )
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     let events = sqlx::query_as::<_, SecurityEvent>(
         "SELECT id, kind, source_device_id, title, status, created_at, expires_at
          FROM security_events
@@ -803,6 +944,7 @@ async fn acknowledge_security_event(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
+    require_csrf(&pool, &headers).await?;
     let affected = sqlx::query(
         "UPDATE security_events
          SET status = 'acknowledged', acknowledged_at = NOW()
@@ -869,6 +1011,84 @@ fn validate_pin(pin: &str) -> bool {
     (4..=8).contains(&pin.len()) && pin.chars().all(|character| character.is_ascii_digit())
 }
 
+async fn verify_monitor_pin(
+    pool: &PgPool,
+    monitor_id: Uuid,
+    pin: &str,
+) -> Result<(), axum::http::StatusCode> {
+    let pin_hash = sqlx::query_scalar::<_, String>(
+        "SELECT pin_hash FROM monitors WHERE id = $1 AND active = TRUE",
+    )
+    .bind(monitor_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO monitor_pin_attempts (monitor_id)
+         VALUES ($1) ON CONFLICT (monitor_id) DO NOTHING",
+    )
+    .bind(monitor_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let locked_until = sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
+        "SELECT locked_until
+             FROM monitor_pin_attempts
+             WHERE monitor_id = $1
+             FOR UPDATE",
+    )
+    .bind(monitor_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if locked_until.is_some_and(|until| until > Utc::now()) {
+        return Err(axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    if verify_password(pin, &pin_hash) {
+        sqlx::query(
+            "UPDATE monitor_pin_attempts
+             SET failed_attempts = 0, locked_until = NULL, updated_at = NOW()
+             WHERE monitor_id = $1",
+        )
+        .bind(monitor_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        return Ok(());
+    }
+
+    sqlx::query(
+        "UPDATE monitor_pin_attempts
+         SET failed_attempts = failed_attempts + 1,
+             locked_until = CASE
+                 WHEN failed_attempts + 1 >= 5 THEN NOW() + INTERVAL '5 minutes'
+                 ELSE NULL
+             END,
+             updated_at = NOW()
+         WHERE monitor_id = $1",
+    )
+    .bind(monitor_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Err(axum::http::StatusCode::UNAUTHORIZED)
+}
+
 async fn create_monitor(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: axum::http::HeaderMap,
@@ -877,6 +1097,7 @@ async fn create_monitor(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
     if input.name.trim().is_empty() || !validate_pin(&input.pin) {
         return Err(axum::http::StatusCode::BAD_REQUEST);
@@ -933,19 +1154,9 @@ async fn unlock_monitor(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
-    let pin_hash = sqlx::query_scalar::<_, String>(
-        "SELECT pin_hash FROM monitors WHERE id = $1 AND active = TRUE",
-    )
-    .bind(id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
-    if verify_password(&input.pin, &pin_hash) {
-        Ok(axum::http::StatusCode::NO_CONTENT)
-    } else {
-        Err(axum::http::StatusCode::UNAUTHORIZED)
-    }
+    require_csrf(&pool, &headers).await?;
+    verify_monitor_pin(&pool, id, &input.pin).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 async fn create_control(
@@ -957,6 +1168,7 @@ async fn create_control(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
     if input.name.trim().is_empty() || input.kind.trim().is_empty() {
         return Err(axum::http::StatusCode::BAD_REQUEST);
@@ -1011,19 +1223,8 @@ async fn set_control_state(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
-    let pin_hash = sqlx::query_scalar::<_, String>(
-        "SELECT pin_hash
-         FROM monitors
-         WHERE id = $1 AND active = TRUE",
-    )
-    .bind(monitor_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
-    if !verify_password(&input.pin, &pin_hash) {
-        return Err(axum::http::StatusCode::UNAUTHORIZED);
-    }
+    require_csrf(&pool, &headers).await?;
+    verify_monitor_pin(&pool, monitor_id, &input.pin).await?;
 
     let control = sqlx::query_as::<_, MonitorControl>(
         "UPDATE monitor_controls
@@ -1052,12 +1253,12 @@ struct TapoAccount {
 #[derive(Deserialize)]
 struct ConfigureTapoAccount {
     email: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
 struct SyncTapoDevices {
     email: String,
-    password: String,
     target: String,
     timeout_seconds: Option<u64>,
 }
@@ -1070,18 +1271,29 @@ async fn configure_tapo_account(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
-    if input.email.trim().is_empty() {
+    if input.email.trim().is_empty() || input.password.is_empty() {
         return Err(axum::http::StatusCode::BAD_REQUEST);
     }
+    let email = input.email.trim().to_lowercase();
+    let secret_box = integrations::secrets::SecretBox::from_env()
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let associated_data = format!("tapo-account:{email}");
+    let credentials_ciphertext = secret_box
+        .encrypt(associated_data.as_bytes(), input.password.as_bytes())
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     let account = sqlx::query_as::<_, TapoAccount>(
-        "INSERT INTO tapo_accounts (email)
-         VALUES ($1)
+        "INSERT INTO tapo_accounts (email, credentials_ciphertext)
+         VALUES ($1, $2)
          ON CONFLICT (email) DO UPDATE
-         SET updated_at = NOW()
+         SET credentials_ciphertext = EXCLUDED.credentials_ciphertext,
+             status = 'configured',
+             updated_at = NOW()
          RETURNING id, email, status, last_synced_at",
     )
-    .bind(input.email.trim().to_lowercase())
+    .bind(email)
+    .bind(credentials_ciphertext)
     .fetch_one(&pool)
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1093,6 +1305,25 @@ struct TapoSyncResult {
     discovered: usize,
 }
 
+#[derive(sqlx::FromRow)]
+struct TapoSyncCredentials {
+    id: Uuid,
+    credentials_ciphertext: Option<Vec<u8>>,
+}
+
+async fn mark_tapo_sync_failed(pool: &PgPool, email: &str) -> Result<(), axum::http::StatusCode> {
+    sqlx::query(
+        "UPDATE tapo_accounts
+         SET status = 'sync_failed', updated_at = NOW()
+         WHERE email = $1",
+    )
+    .bind(email)
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
 async fn sync_tapo_devices(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: axum::http::HeaderMap,
@@ -1101,9 +1332,17 @@ async fn sync_tapo_devices(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
     require_owner(&pool, &headers).await?;
-    if input.email.trim().is_empty() || input.password.is_empty() || input.target.trim().is_empty()
-    {
+    if input.email.trim().is_empty() || input.target.trim().is_empty() {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let target_ip = input
+        .target
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
+        .map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
+    if !(target_ip.is_private() || target_ip.is_loopback() || target_ip.is_link_local()) {
         return Err(axum::http::StatusCode::BAD_REQUEST);
     }
     let timeout_seconds = input.timeout_seconds.unwrap_or(10);
@@ -1112,60 +1351,96 @@ async fn sync_tapo_devices(
     }
 
     let email = input.email.trim().to_lowercase();
-    sqlx::query("UPDATE tapo_accounts SET status = 'syncing', updated_at = NOW() WHERE email = $1")
-        .bind(&email)
+    let account = sqlx::query_as::<_, TapoSyncCredentials>(
+        "SELECT id, credentials_ciphertext FROM tapo_accounts WHERE email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let account = account.ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    let credentials_ciphertext = account
+        .credentials_ciphertext
+        .ok_or(axum::http::StatusCode::CONFLICT)?;
+    let secret_box = integrations::secrets::SecretBox::from_env()
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let associated_data = format!("tapo-account:{email}");
+    let password = secret_box
+        .decrypt(associated_data.as_bytes(), &credentials_ciphertext)
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let password =
+        String::from_utf8(password).map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("UPDATE tapo_accounts SET status = 'syncing', updated_at = NOW() WHERE id = $1")
+        .bind(account.id)
         .execute(&pool)
         .await
         .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let discovery = tapo::ApiClient::new(email.clone(), input.password)
-        .discover_devices(input.target.trim(), timeout_seconds)
-        .await;
-    let mut discovery = match discovery {
+    let discovery =
+        integrations::tapo::discover(email.clone(), password, target_ip, timeout_seconds).await;
+    let discovery = match discovery {
         Ok(discovery) => discovery,
         Err(_) => {
-            let _ = sqlx::query(
-                "UPDATE tapo_accounts
-                 SET status = 'sync_failed', updated_at = NOW()
-                 WHERE email = $1",
-            )
-            .bind(&email)
-            .execute(&pool)
-            .await;
+            mark_tapo_sync_failed(&pool, &email).await?;
             return Err(axum::http::StatusCode::BAD_GATEWAY);
         }
     };
 
     let mut discovered = 0usize;
-    while let Some(result) = discovery.next().await {
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => continue,
-        };
-        let (ip, port) = result.address();
-        let integration_device_id = format!("{ip}:{port}");
-        let device_type = result.device_type();
-        sqlx::query(
+    for device in discovery {
+        let insertion = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO devices (
                  name, manufacturer, model, firmware, connection_status,
-                 integration, integration_device_id, ip_address
+                 integration, integration_device_id, ip_address, port,
+                 integration_account_id
              )
-             VALUES ($1, 'TP-Link Tapo', $2, NULL, 'unknown', 'tapo', $3, $4)
+             VALUES ($1, 'TP-Link Tapo', $2, NULL, 'connected', 'tapo', $3, $4, $5, $6)
              ON CONFLICT (integration, integration_device_id)
              WHERE integration_device_id IS NOT NULL
              DO UPDATE SET
                  name = EXCLUDED.name,
                  model = EXCLUDED.model,
                  ip_address = EXCLUDED.ip_address,
+                 port = EXCLUDED.port,
+                 integration_account_id = EXCLUDED.integration_account_id,
+                 connection_status = 'connected',
                  updated_at = NOW()",
         )
-        .bind(format!("Tapo {}", device_type))
-        .bind(device_type.to_string())
-        .bind(&integration_device_id)
-        .bind(ip.to_string())
-        .execute(&pool)
-        .await
-        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        .bind(&device.name)
+        .bind(&device.model)
+        .bind(&device.id)
+        .bind(device.address.to_string())
+        .bind(i32::from(device.port))
+        .bind(account.id)
+        .fetch_one(&pool)
+        .await;
+        let device_id = match insertion {
+            Ok(device_id) => device_id,
+            Err(_) => {
+                mark_tapo_sync_failed(&pool, &email).await?;
+                return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        };
+        if integrations::tapo::supports_power_control(&device.model) {
+            sqlx::query(
+                "INSERT INTO device_capabilities (device_id, capability)
+                 VALUES ($1, 'switch.power')
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(device_id)
+            .execute(&pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        } else {
+            sqlx::query(
+                "DELETE FROM device_capabilities
+                 WHERE device_id = $1 AND capability = 'switch.power'",
+            )
+            .bind(device_id)
+            .execute(&pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
         discovered += 1;
     }
 
@@ -1182,6 +1457,212 @@ async fn sync_tapo_devices(
     Ok(Json(TapoSyncResult { discovered }))
 }
 
+#[derive(sqlx::FromRow)]
+struct TapoPowerTarget {
+    email: String,
+    model: String,
+    ip_address: Option<String>,
+    port: Option<i32>,
+    integration_account_id: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct TapoPowerState {
+    device_id: Uuid,
+    enabled: bool,
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+struct SetTapoPower {
+    enabled: bool,
+}
+
+async fn load_tapo_power_target(
+    pool: &PgPool,
+    device_id: Uuid,
+) -> Result<TapoPowerTarget, axum::http::StatusCode> {
+    sqlx::query_as::<_, TapoPowerTarget>(
+        "SELECT a.email, d.model, d.ip_address, d.port, d.integration_account_id
+         FROM devices d
+         JOIN tapo_accounts a ON a.id = d.integration_account_id
+         WHERE d.id = $1 AND d.integration = 'tapo' AND d.active = TRUE
+           AND EXISTS (
+               SELECT 1 FROM device_capabilities c
+               WHERE c.device_id = d.id AND c.capability = 'switch.power'
+           )",
+    )
+    .bind(device_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::NOT_FOUND)
+}
+
+async fn load_tapo_password(
+    pool: &PgPool,
+    target: &TapoPowerTarget,
+) -> Result<String, axum::http::StatusCode> {
+    let account_id = target
+        .integration_account_id
+        .ok_or(axum::http::StatusCode::CONFLICT)?;
+    let ciphertext = sqlx::query_scalar::<_, Option<Vec<u8>>>(
+        "SELECT credentials_ciphertext FROM tapo_accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .flatten()
+    .ok_or(axum::http::StatusCode::CONFLICT)?;
+    let secret_box = integrations::secrets::SecretBox::from_env()
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let associated_data = format!("tapo-account:{}", target.email);
+    let password = secret_box
+        .decrypt(associated_data.as_bytes(), &ciphertext)
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    String::from_utf8(password).map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn tapo_target_address(
+    target: &TapoPowerTarget,
+) -> Result<(std::net::Ipv4Addr, u16), axum::http::StatusCode> {
+    let address = target
+        .ip_address
+        .as_deref()
+        .ok_or(axum::http::StatusCode::CONFLICT)?
+        .parse()
+        .map_err(|_| axum::http::StatusCode::CONFLICT)?;
+    let port = target
+        .port
+        .and_then(|port| u16::try_from(port).ok())
+        .ok_or(axum::http::StatusCode::CONFLICT)?;
+    Ok((address, port))
+}
+
+async fn persist_tapo_power_state(
+    pool: &PgPool,
+    device_id: Uuid,
+    enabled: bool,
+) -> Result<(), axum::http::StatusCode> {
+    sqlx::query(
+        "INSERT INTO device_properties (device_id, property, value, source)
+         VALUES ($1, 'switch.power', to_jsonb($2::boolean), 'tapo_local')
+         ON CONFLICT (device_id, property)
+         DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = NOW()",
+    )
+    .bind(device_id)
+    .bind(enabled)
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE devices SET connection_status = 'connected', updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(device_id)
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+async fn mark_tapo_device_degraded(
+    pool: &PgPool,
+    device_id: Uuid,
+) -> Result<(), axum::http::StatusCode> {
+    sqlx::query(
+        "UPDATE devices SET connection_status = 'degraded', updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(device_id)
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+async fn get_tapo_power(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<TapoPowerState>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_owner(&pool, &headers).await?;
+    let target = load_tapo_power_target(&pool, device_id).await?;
+    let (address, port) = tapo_target_address(&target)?;
+    let password = load_tapo_password(&pool, &target).await?;
+    let enabled = match integrations::tapo::read_plug_power(
+        &target.email,
+        &password,
+        &target.model,
+        address,
+        port,
+    )
+    .await
+    {
+        Ok(enabled) => enabled,
+        Err(_) => {
+            mark_tapo_device_degraded(&pool, device_id).await?;
+            return Err(axum::http::StatusCode::BAD_GATEWAY);
+        }
+    };
+    persist_tapo_power_state(&pool, device_id, enabled).await?;
+    Ok(Json(TapoPowerState {
+        device_id,
+        enabled,
+        confirmed: true,
+    }))
+}
+
+async fn set_tapo_power(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<SetTapoPower>,
+) -> Result<(axum::http::StatusCode, Json<TapoPowerState>), axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_owner(&pool, &headers).await?;
+    let target = load_tapo_power_target(&pool, device_id).await?;
+    let (address, port) = tapo_target_address(&target)?;
+    let password = load_tapo_password(&pool, &target).await?;
+    let enabled = match integrations::tapo::set_plug_power(
+        &target.email,
+        &password,
+        &target.model,
+        address,
+        port,
+        input.enabled,
+    )
+    .await
+    {
+        Ok(enabled) => enabled,
+        Err(_) => {
+            mark_tapo_device_degraded(&pool, device_id).await?;
+            return Err(axum::http::StatusCode::BAD_GATEWAY);
+        }
+    };
+    persist_tapo_power_state(&pool, device_id, enabled).await?;
+    let confirmed = enabled == input.enabled;
+    Ok((
+        if confirmed {
+            axum::http::StatusCode::OK
+        } else {
+            axum::http::StatusCode::BAD_GATEWAY
+        },
+        Json(TapoPowerState {
+            device_id,
+            enabled,
+            confirmed,
+        }),
+    ))
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 struct Device {
     id: Uuid,
@@ -1191,6 +1672,7 @@ struct Device {
     firmware: Option<String>,
     connection_status: String,
     active: bool,
+    capabilities: Vec<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -1212,9 +1694,14 @@ async fn list_devices(
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
     let devices = sqlx::query_as::<_, Device>(
-        "SELECT id, name, manufacturer, model, firmware, connection_status, active, created_at, updated_at
-         FROM devices
-         ORDER BY created_at DESC",
+        "SELECT d.id, d.name, d.manufacturer, d.model, d.firmware, d.connection_status,
+                d.active, COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
+                                  ARRAY[]::TEXT[]) AS capabilities,
+                d.created_at, d.updated_at
+         FROM devices d
+         LEFT JOIN device_capabilities c ON c.device_id = d.id
+         GROUP BY d.id
+         ORDER BY d.created_at DESC",
     )
     .fetch_all(&pool)
     .await
@@ -1233,9 +1720,14 @@ async fn get_device(
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
     let device = sqlx::query_as::<_, Device>(
-        "SELECT id, name, manufacturer, model, firmware, connection_status, active, created_at, updated_at
-         FROM devices
-         WHERE id = $1",
+        "SELECT d.id, d.name, d.manufacturer, d.model, d.firmware, d.connection_status,
+                d.active, COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
+                                  ARRAY[]::TEXT[]) AS capabilities,
+                d.created_at, d.updated_at
+         FROM devices d
+         LEFT JOIN device_capabilities c ON c.device_id = d.id
+         WHERE d.id = $1
+         GROUP BY d.id",
     )
     .bind(id)
     .fetch_optional(&pool)
@@ -1255,6 +1747,7 @@ async fn create_device(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_session(&pool, &headers).await?;
+    require_csrf(&pool, &headers).await?;
     if input.name.trim().is_empty()
         || input.manufacturer.trim().is_empty()
         || input.model.trim().is_empty()
@@ -1265,7 +1758,8 @@ async fn create_device(
     let device = sqlx::query_as::<_, Device>(
         "INSERT INTO devices (name, manufacturer, model, firmware)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, name, manufacturer, model, firmware, connection_status, active, created_at, updated_at",
+         RETURNING id, name, manufacturer, model, firmware, connection_status, active,
+                   ARRAY[]::TEXT[] AS capabilities, created_at, updated_at",
     )
     .bind(input.name.trim())
     .bind(input.manufacturer.trim())
@@ -1380,6 +1874,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("\"status\":\"degraded\""));
+        assert!(body.contains("\"database\":\"not_configured\""));
     }
 
     #[tokio::test]
@@ -1421,5 +1921,13 @@ mod tests {
         assert!(!validate_pin("123"));
         assert!(!validate_pin("123456789"));
         assert!(!validate_pin("12a4"));
+    }
+
+    #[test]
+    fn login_rate_limit_key_does_not_store_email() {
+        let email = "owner@example.com";
+        assert_ne!(digest_value(email), email);
+        assert_eq!(digest_value(email), digest_value(email));
+        assert_ne!(digest_value(email), digest_value("other@example.com"));
     }
 }

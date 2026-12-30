@@ -122,7 +122,7 @@
           <div id="monitors" class="muted">Lade …</div>
           <div id="monitor-controls"></div>
           <form id="control-form" class="control-form">
-            <label for="control-name">Schalter hinzufügen</label>
+            <label for="control-name">Virtuellen Status hinzufügen (keine Gerätesteuerung)</label>
             <input id="control-name" placeholder="z. B. Flurlicht" required>
             <label for="control-kind">Gerätetyp</label>
             <select id="control-kind">
@@ -143,6 +143,24 @@
         <h2>Geräte</h2>
         <p class="muted small">Hier siehst du die registrierten Geräte. Schalter im Monitor speichern ihren gewünschten Zustand; die Ansteuerung echter Geräte benötigt jeweils einen passenden Adapter.</p>
         <div id="devices" class="device-grid"></div>
+        <div class="grid" style="margin-top:1rem">
+          <form id="device-form" class="device-tile">
+            <h3>Gerät manuell hinzufügen</h3>
+            <label for="device-name">Anzeigename</label><input id="device-name" required>
+            <label for="device-manufacturer">Hersteller</label><input id="device-manufacturer" placeholder="z. B. Reolink" required>
+            <label for="device-model">Modell</label><input id="device-model" required>
+            <label for="device-firmware">Firmware (optional)</label><input id="device-firmware">
+            <button type="submit">Gerät speichern</button>
+          </form>
+          <form id="tapo-form" class="device-tile">
+            <h3>Tapo im lokalen Netz suchen</h3>
+            <p class="muted small">Sucht lokal erreichbare Tapo-Geräte. Zugangsdaten werden verschlüsselt gespeichert; NOVOSECURE_SECRETS_KEY muss serverseitig gesetzt sein. Dies ist keine Cloud-Kontosynchronisierung.</p>
+            <label for="tapo-email">Tapo-Konto E-Mail</label><input id="tapo-email" type="email" autocomplete="username" required>
+            <label for="tapo-password">Tapo-Konto Passwort</label><input id="tapo-password" type="password" autocomplete="off" required>
+            <label for="tapo-target">Netzwerk-Broadcast oder Geräte-IP</label><input id="tapo-target" placeholder="z. B. 192.168.1.255" required>
+            <button type="submit">Suche starten</button>
+          </form>
+        </div>
       </article>
       <p class="actions"><button id="logout">Abmelden</button></p>
     </section>
@@ -160,15 +178,22 @@
     let audioContext = null;
     let alarmTimer = null;
     let eventPoller = null;
+    let alarmGeneration = 0;
 
     async function api(path, options = {}) {
+      const csrfToken = sessionStorage.getItem("csrf_token");
+      const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
       const response = await fetch(path, {
         credentials: "same-origin",
         ...options,
-        headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+        headers
       });
       if (!response.ok) throw new Error((await response.text()) || `${response.status}`);
-      return response.status === 204 ? null : response.json();
+      if (response.status === 204) return null;
+      const result = await response.json();
+      if (result.csrf_token) sessionStorage.setItem("csrf_token", result.csrf_token);
+      return result;
     }
     function show(section) {
       for (const id of ["setup", "login", "dashboard"]) $(id).style.display = id === section ? "block" : "none";
@@ -197,17 +222,32 @@
       setTimeout(() => tone(1568, .65, .05), 340);
     }
     function siren(until) {
+      stopSiren();
+      const generation = alarmGeneration;
       clearInterval(alarmTimer);
       const stopAt = new Date(until).getTime();
       alarmTimer = setInterval(() => {
-        if (Date.now() >= stopAt) return clearInterval(alarmTimer);
-        tone(410, .28, .13, "sawtooth");
-        setTimeout(() => tone(560, .28, .13, "sawtooth"), 300);
+        const remaining = stopAt - Date.now();
+        if (remaining <= 0) return stopSiren();
+        tone(410, Math.min(.28, remaining / 1000), .13, "sawtooth");
+        setTimeout(() => {
+          const secondRemaining = stopAt - Date.now();
+          if (generation === alarmGeneration && secondRemaining > 0) {
+            tone(560, Math.min(.28, secondRemaining / 1000), .13, "sawtooth");
+          }
+        }, 300);
       }, 650);
+    }
+    function stopSiren() {
+      alarmGeneration += 1;
+      clearInterval(alarmTimer);
+      alarmTimer = null;
     }
     async function loadDashboard() {
       show("dashboard");
       try {
+        const csrf = await api("/api/v1/auth/csrf");
+        sessionStorage.setItem("csrf_token", csrf.csrf_token);
         const [mode, monitors, status] = await Promise.all([
           api("/api/v1/security/mode"), api("/api/v1/monitors"), api("/api/v1/monitoring/status"), loadDevices()
         ]);
@@ -243,7 +283,15 @@
         container.textContent = "Noch keine Geräte hinzugefügt.";
         return;
       }
-      for (const device of devices) {
+      const powerStates = await Promise.all(devices.map(async (device) => {
+        if (!device.capabilities.includes("switch.power")) return null;
+        try {
+          return await api(`/api/v1/integrations/tapo/devices/${device.id}/power`);
+        } catch {
+          return null;
+        }
+      }));
+      for (const [index, device] of devices.entries()) {
         const tile = document.createElement("div");
         tile.className = "device-tile";
         const name = document.createElement("strong");
@@ -253,8 +301,34 @@
         details.textContent = `${device.manufacturer} · ${device.model}`;
         const state = document.createElement("span");
         state.className = "muted small";
-        state.textContent = device.connection_status;
+        const powerState = powerStates[index];
+        state.textContent = device.capabilities.includes("switch.power")
+          ? powerState ? `${device.connection_status} · ${powerState.enabled ? "Ein" : "Aus"}`
+            : `${device.connection_status} · Gerätezustand nicht erreichbar`
+          : device.connection_status;
         tile.append(name, details, state);
+        if (device.capabilities.includes("switch.power")) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.disabled = !powerState;
+          button.textContent = powerState
+            ? powerState.enabled ? "Ausschalten" : "Einschalten"
+            : "Nicht erreichbar";
+          button.onclick = async () => {
+            try {
+              const result = await api(`/api/v1/integrations/tapo/devices/${device.id}/power`, {
+                method: "PUT",
+                body: JSON.stringify({ enabled: !powerState.enabled })
+              });
+              feedback(result.confirmed ? "" : `Gerät meldet weiterhin ${result.enabled ? "Ein" : "Aus"}.`);
+              await loadDevices();
+            } catch (error) {
+              feedback(`Tapo-Befehl nicht bestätigt: ${error.message}`);
+              await loadDevices();
+            }
+          };
+          tile.append(button);
+        }
         container.append(tile);
       }
     }
@@ -264,7 +338,7 @@
       for (const monitor of activeMonitors) {
         const title = document.createElement("p");
         title.className = "small";
-        title.textContent = `Schalter · ${monitor.name}`;
+        title.textContent = `Virtuelle Statuswerte · ${monitor.name} (keine Gerätesteuerung)`;
         container.append(title);
         const controls = await api(`/api/v1/monitors/${monitor.id}/controls`);
         for (const control of controls) {
@@ -318,12 +392,12 @@
             stop.textContent = "Alarm bestätigen / Ton stoppen";
             stop.onclick = async () => {
               await api(`/api/v1/security/events/${event.id}/acknowledge`, { method: "POST" });
-              clearInterval(alarmTimer);
+              stopSiren();
               item.remove();
             };
             item.append(detail, stop);
             siren(event.expires_at);
-            setTimeout(() => { clearInterval(alarmTimer); item.remove(); }, Math.max(0, new Date(event.expires_at) - Date.now()));
+            setTimeout(() => { stopSiren(); item.remove(); }, Math.max(0, new Date(event.expires_at) - Date.now()));
           }
           $("events").prepend(item);
         }
@@ -391,6 +465,50 @@
         feedback("Schalter konnte nicht angelegt werden. Dafür ist aktuell ein Owner-Konto erforderlich.");
       }
     };
+    $("device-form").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        await api("/api/v1/devices", {
+          method: "POST",
+          body: JSON.stringify({
+            name: $("device-name").value.trim(),
+            manufacturer: $("device-manufacturer").value.trim(),
+            model: $("device-model").value.trim(),
+            firmware: $("device-firmware").value.trim() || null
+          })
+        });
+        event.target.reset();
+        await loadDevices();
+        feedback("Gerät registriert.");
+      } catch {
+        feedback("Gerät konnte nicht registriert werden. Bitte Eingaben und Datenbank prüfen.");
+      }
+    };
+    $("tapo-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const email = $("tapo-email").value.trim();
+      const passwordInput = $("tapo-password");
+      try {
+        await api("/api/v1/integrations/tapo/accounts", {
+          method: "POST",
+          body: JSON.stringify({ email, password: passwordInput.value })
+        });
+        const result = await api("/api/v1/integrations/tapo/sync", {
+          method: "POST",
+          body: JSON.stringify({
+            email,
+            target: $("tapo-target").value.trim(),
+            timeout_seconds: 10
+          })
+        });
+        passwordInput.value = "";
+        await loadDevices();
+        feedback(`Tapo-Suche abgeschlossen: ${result.discovered} kompatible Geräte gefunden.`);
+      } catch {
+        passwordInput.value = "";
+        feedback("Tapo-Suche fehlgeschlagen. Prüfe Konto, Netzwerkziel und Gerätekompatibilität.");
+      }
+    };
     document.querySelectorAll("[data-mode]").forEach((button) => {
       button.onclick = async () => {
         if (!activeMonitorId) return feedback("Kein Monitor mit PIN konfiguriert.");
@@ -408,6 +526,7 @@
     });
     $("logout").onclick = async () => {
       await api("/api/v1/auth/logout", { method: "POST" });
+      sessionStorage.removeItem("csrf_token");
       clearInterval(eventPoller);
       show("login");
     };

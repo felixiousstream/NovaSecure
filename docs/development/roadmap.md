@@ -2,6 +2,11 @@
 
 This roadmap describes a proposed implementation order. It is not a release schedule.
 
+The current implementation inventory and gated, concrete sequence are tracked
+in [Implementation Plan and Current-State Inventory](implementation-plan.md).
+The initial protocol research is documented, the platform foundation remains
+partial, and no camera or Tapo model has been verified with hardware.
+
 ## Phase 1 — Specification
 
 - Complete domain model and API contracts.
@@ -27,20 +32,27 @@ This roadmap describes a proposed implementation order. It is not a release sche
 - Network discovery with safe validation.
 - Integration adapter interface.
 
-## Phase 4 — Camera integration and media
+## Phase 4 — Smart-home integrations
 
-- Reolink direct integration research and implementation.
-- Stream lifecycle management.
-- On-demand live view.
-- Recording ingestion and playback.
-- Camera microSD import.
+- Tapo local adapter using the Rust `tapo` crate, with capabilities discovered
+  per model and function.
+- TuyaLink MQTT only for provisioned devices with verified MQTT support;
+  separate this from Tuya cloud/API integrations.
+- X-Sense local MQTT investigation, followed by a separately identified cloud
+  adapter only if local MQTT is unavailable and the cloud path is supportable.
+- Read-only local monitoring for Telekom Speedport Smart 4 R, subject to a documented interface.
+- Paired local controls for compatible Google TV / Android TV devices.
+- Separate model-specific investigation for Philips Titan OS and SAPHI televisions.
+
+## Phase 5 — Camera integration and media
+
+- Reolink adapter boundary supporting composition of ONVIF, RTSP, CGI/HTTP
+  and verified model-specific event sources.
+- Reolink direct integration, gated on a specific camera model/firmware and
+  hardware verification.
+- Stream lifecycle management and on-demand live view.
+- Recording ingestion/playback and camera microSD import only where verified.
 - Retention and storage monitoring.
-
-## Phase 5 — Smart-home integrations
-
-- Tapo ecosystem integration by device category.
-- X-Sense integration by verified model and interface.
-- Normalized events and actions.
 
 ## Phase 6 — Automation and operations
 

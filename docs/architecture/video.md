@@ -82,3 +82,8 @@ For example, four cameras at 4 Mbit/s each require approximately 172.8 GB per da
 ## Important limitations
 
 Battery cameras may only provide event clips, may sleep between events, or may require proprietary cloud/app access. NovoSecure must not imply that every camera supports 24/7 recording, direct streaming or direct SD retrieval.
+
+In the current implementation, there is no camera adapter or media service:
+the dashboard cannot display a camera stream, and an API-created doorbell
+event does not establish a stream. The documented 30-second doorbell behavior
+is a target, not a working media feature.
