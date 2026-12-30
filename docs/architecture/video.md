@@ -18,6 +18,14 @@ A sleeping camera cannot provide historical frames that it never recorded or ret
 
 A live session is established only when an authenticated user opens a camera view. When the view is closed, the live session should be stopped after a short configurable grace period.
 
+### Doorbell display
+
+A doorbell event requests a monitor display for 30 seconds and plays a
+non-intrusive chime in the active dashboard. The event contract carries the
+source device so a compatible camera stream can be selected. The actual
+browser video transport remains dependent on a tested camera/media adapter;
+an event notification alone does not provide a playable stream.
+
 ## Stream and media handling
 
 - Prefer storing the original camera stream without transcoding.

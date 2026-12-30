@@ -4,7 +4,7 @@
 
 The project aims to provide local-first device management, event handling, alarms, automations, notifications and video recording. Cloud services are optional; core local functionality should remain usable without a cloud connection.
 
-> **Project status:** Planning and specification. Device compatibility and integrations are under development and must not be considered production-ready until individually tested.
+> **Project status:** Early implementation. Device compatibility, streaming and integrations are under development and must not be considered production-ready until individually tested.
 
 ## Goals
 
@@ -42,7 +42,59 @@ Compatibility is model- and firmware-dependent. NovoSecure will publish a compat
 
 ## Technology direction
 
-The current technical direction is a Rust backend with Tokio and Axum, PostgreSQL, and a React/TypeScript web frontend. Video delivery is planned around WebRTC for live viewing and browser-compatible playback formats where required. These are architectural targets, not a claim that the implementation already exists.
+The current technical direction is a Rust backend with Tokio and Axum, PostgreSQL, and a React/TypeScript web frontend. Video delivery is planned around WebRTC for live viewing and browser-compatible playback formats where required. The backend is an early implementation; the frontend and media transport are not complete.
+
+## Development
+
+The backend foundation requires Rust 1.85 or newer:
+
+```bash
+cargo run
+```
+
+By default it listens on `127.0.0.1:8080`. Set `NOVOSECURE_BIND` to change the bind address.
+
+Available endpoints:
+
+- `GET /` — API availability
+- `GET /dashboard` — browser dashboard and first-start setup
+- `GET /assets/dashboard-background.png` — bundled dashboard background image
+- `GET /api/v1/health` — service health
+- `GET /api/v1/setup` — first-start setup status
+- `POST /api/v1/setup` — complete setup after owner and monitor creation
+- `GET /api/v1/security/mode` — current security mode
+- `PUT /api/v1/security/mode` — change security mode with monitor PIN
+- `POST /api/v1/security/events/doorbell` — request a 30-second doorbell display event
+- `POST /api/v1/security/events/alarm` — trigger an alarm event in an armed mode
+- `GET /api/v1/security/events/active` — poll active security events
+- `POST /api/v1/security/events/{id}/acknowledge` — manually stop an alarm
+- `POST /api/v1/auth/bootstrap` — create the initial owner account
+- `POST /api/v1/auth/login` — create an authenticated session
+- `POST /api/v1/auth/logout` — revoke the current session
+- `GET /api/v1/auth/session-settings` — read the owner-configured session duration
+- `PUT /api/v1/auth/session-settings` — update the session duration in hours
+- `GET /api/v1/monitoring/status` — read database, uptime and resource counts
+- `GET /api/v1/monitors` — list PIN-protected monitors
+- `POST /api/v1/monitors` — create a PIN-protected monitor
+- `POST /api/v1/monitors/{id}/unlock` — verify a monitor PIN
+- `POST /api/v1/monitors/{id}/controls` — add an on/off control
+- `PUT /api/v1/monitors/{monitor_id}/controls/{control_id}/state` — set a control state with the monitor PIN
+- `POST /api/v1/integrations/tapo/accounts` — configure a Tapo account identifier
+- `POST /api/v1/integrations/tapo/sync` — discover and register Tapo devices on the local network
+- `GET /api/v1/devices` — list registered devices
+- `POST /api/v1/devices` — register a device
+- `GET /api/v1/devices/{id}` — retrieve a registered device
+
+## Local database
+
+Start PostgreSQL for local development:
+
+```bash
+docker compose up -d postgres
+DATABASE_URL=postgresql://novosecure:novosecure@127.0.0.1:5432/novosecure cargo run
+```
+
+Migrations run automatically on startup when `DATABASE_URL` is configured.
 
 ## Security
 

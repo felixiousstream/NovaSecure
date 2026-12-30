@@ -41,10 +41,22 @@ Device credentials must be encrypted at rest. Access to decrypted credentials sh
 
 - Enforce per-user camera and recording permissions.
 - Create live sessions only on explicit user request.
+- Doorbell events may request a short, 30-second monitor display session.
 - Stop unused live sessions.
 - Protect recording URLs against unauthorized reuse.
 - Audit sensitive playback, export and deletion operations.
 - Apply configured retention and protected-recording rules.
+
+## Monitor PIN and security modes
+
+Monitor PINs are stored as Argon2id hashes. Changing between `home_disarmed`,
+`home_armed` and `away_armed` requires the PIN on every change. The PIN is
+never returned by the API.
+
+Alarm events in armed modes are active for at most 60 seconds and can be
+acknowledged earlier. The dashboard produces the audible warning locally and
+stops it on acknowledgement or expiry. Browser audio therefore requires an
+open, interactive dashboard.
 
 ## Updates and backups
 
