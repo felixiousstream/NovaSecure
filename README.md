@@ -47,11 +47,11 @@ Compatibility is model- and firmware-dependent. NovoSecure will publish a compat
 
 ## Technology direction
 
-The current technical direction is a Rust backend with Tokio and Axum, PostgreSQL, and a React/TypeScript web frontend. Video delivery is planned around WebRTC for live viewing and browser-compatible playback formats where required. The backend is an early implementation; the frontend and media transport are not complete.
+The current implementation uses a Rust backend with Tokio and Axum, PostgreSQL, and responsive HTML/CSS/JavaScript dashboards. Video delivery is planned around WebRTC for live viewing and browser-compatible playback formats where required. The backend and frontend are early implementations; rooms, scenes, automations, energy, continuous camera streaming and member invitations are not implemented yet.
 
 ## Development
 
-The backend requires Rust 1.88 or newer:
+The backend requires Rust 1.96 or newer:
 
 ```bash
 cargo run
@@ -61,8 +61,9 @@ By default it listens on `127.0.0.1:8080`. Set `NOVOSECURE_BIND` to change the b
 
 Available endpoints:
 
-- `GET /` — redirects to the browser dashboard
+- `GET /` — serves the browser dashboard directly
 - `GET /dashboard` — browser dashboard and first-start setup
+- `GET /kiosk` — restricted tablet dashboard
 - `GET /assets/dashboard-background.png` — bundled dashboard background image
 - `GET /api/v1/health` — service health
 - `GET /api/v1/setup` — first-start setup status
@@ -77,8 +78,13 @@ Available endpoints:
 - `POST /api/v1/auth/login` — create an authenticated session
 - `POST /api/v1/auth/logout` — revoke the current session
 - `GET /api/v1/auth/csrf` — retrieve the cookie session's CSRF token
-- `GET /api/v1/auth/session-settings` — read the owner-configured session duration
+- `GET /api/v1/auth/session-settings` — read the administrator-configured session duration
 - `PUT /api/v1/auth/session-settings` — update the session duration in hours
+- `GET /api/v1/admin/users` — list users and roles (owner/administrator)
+- `POST /api/v1/admin/users` — create a user with viewer, operator or administrator role
+- `PUT /api/v1/admin/users/{id}` — change a user's role, active state or password; revokes their sessions
+- `GET /api/v1/admin/settings` — read global security settings
+- `PUT /api/v1/admin/settings` — set the doorbell event display duration (5–300 seconds)
 - `GET /api/v1/monitoring/status` — read database, uptime and resource counts
 - `GET /api/v1/monitors` — list PIN-protected monitors
 - `POST /api/v1/monitors` — create a PIN-protected monitor
@@ -89,9 +95,28 @@ Available endpoints:
 - `POST /api/v1/integrations/tapo/sync` — discover and register Tapo devices on the local network (not cloud-account device import)
 - `GET /api/v1/integrations/tapo/devices/{id}/power` — read a supported plug's actual state
 - `PUT /api/v1/integrations/tapo/devices/{id}/power` — switch a supported plug and confirm by reading its actual state back
+- `GET /api/v1/integrations/home-assistant` — read connection and entity-sync status without returning the access token
+- `PUT /api/v1/integrations/home-assistant` — test Home Assistant API access and save the token encrypted
+- `POST /api/v1/integrations/home-assistant/sync` — import supported Home Assistant entities
+- `DELETE /api/v1/integrations/home-assistant` — revoke the saved Home Assistant connection
+- `PUT /api/v1/integrations/home-assistant/devices/{id}/power` — control a supported Home Assistant switch or light and read back its state
+- `GET /api/v1/integrations/home-assistant/devices/{id}/camera` — return a protected camera snapshot through NovoSecure
 - `GET /api/v1/devices` — list registered devices
 - `POST /api/v1/devices` — register a device
 - `GET /api/v1/devices/{id}` — retrieve a registered device
+- `GET /api/v1/kiosks` — list owner-managed tablet dashboards
+- `POST /api/v1/kiosks` — create a restricted dashboard and one-use pairing code
+- `PUT /api/v1/kiosks/{id}` — update a tablet dashboard's widgets and device allowlist
+- `DELETE /api/v1/kiosks/{id}` — revoke and remove a tablet identity
+- `POST /api/v1/kiosks/{id}/pairing-code` — revoke the current tablet token and issue a new 10-minute pairing code
+- `POST /api/v1/kiosk/pair` — exchange a one-use pairing code for a scoped kiosk token
+- `GET /api/v1/kiosk/dashboard` — fetch only the paired kiosk's configured dashboard data
+- `POST /api/v1/kiosk/logout` — revoke the current tablet token
+- `PUT /api/v1/kiosk/devices/{device_id}/power` — operate an allowed local Tapo plug when control is enabled
+
+The dashboard provides overview, device, security, integration, tablet-dashboard, settings and administration views. Owners and administrators can manage users; only owners can grant the administrator role or modify administrator accounts. Roles are viewer, operator and administrator, with user changes revoking the affected sessions. Doorbell-event visibility uses a persistent duration between 5 and 300 seconds (default 30). Tablet dashboards support per-device names, locations, selected widgets and device allowlists. Pairing codes are single-use and expire after 10 minutes; the kiosk token is stored only as a hash on the server and can be revoked by deleting or re-pairing the kiosk. Optional kiosk control is restricted to selected supported local Tapo plugs.
+
+The Home Assistant bridge requires an independently running Home Assistant 2026.9.0+ installation with the supplied Apache-2.0 `Tapo: Cameras Control` custom component installed and configured there. NovoSecure connects to Home Assistant's actual REST API, imports camera/light/switch/sensor entities, supports switch/light control and camera snapshots, and refreshes the inventory every five minutes once connected. This is not a TP-Link cloud-account integration or continuous live video stream. The bridge and component have not been verified against a live Home Assistant instance or physical cameras. Install the component in Home Assistant under `custom_components/tapo_control`; do not open camera ports to the public internet. Use HTTPS for remote Home Assistant endpoints; plain HTTP is accepted only for loopback addresses on the NovoSecure host. Enable **Tapo App → Me → Third-Party Compatibility** when required by the device.
 
 ## Local database
 
@@ -104,8 +129,8 @@ DATABASE_URL=postgresql://novosecure:novosecure@127.0.0.1:5432/novosecure cargo 
 
 Migrations run automatically on startup when `DATABASE_URL` is configured.
 
-To store Tapo credentials encrypted, configure a persistent 32-byte key
-outside the repository before adding a Tapo account:
+To store Tapo and Home Assistant credentials encrypted, configure a persistent
+32-byte key outside the repository before connecting either integration:
 
 ```bash
 openssl rand -base64 32

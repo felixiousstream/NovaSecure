@@ -4,17 +4,20 @@ use argon2::{
 };
 use axum::{
     Json, Router,
+    body::Body,
     http::header,
-    response::{Html, IntoResponse, Redirect},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use chrono::{Duration, Utc};
+use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
 mod integrations;
@@ -34,8 +37,9 @@ struct HealthStatus {
 
 fn app(database: Option<PgPool>) -> Router {
     Router::new()
-        .route("/", get(root))
+        .route("/", get(dashboard))
         .route("/dashboard", get(dashboard))
+        .route("/kiosk", get(kiosk_dashboard))
         .route(
             "/assets/dashboard-background.png",
             get(dashboard_background),
@@ -73,6 +77,36 @@ fn app(database: Option<PgPool>) -> Router {
             "/api/v1/auth/session-settings",
             get(get_session_settings).put(update_session_settings),
         )
+        .route(
+            "/api/v1/admin/users",
+            get(list_admin_users).post(create_admin_user),
+        )
+        .route(
+            "/api/v1/admin/users/{id}",
+            axum::routing::put(update_admin_user),
+        )
+        .route(
+            "/api/v1/admin/settings",
+            get(get_admin_settings).put(update_admin_settings),
+        )
+        .route(
+            "/api/v1/integrations/home-assistant",
+            get(home_assistant_status)
+                .put(connect_home_assistant)
+                .delete(disconnect_home_assistant),
+        )
+        .route(
+            "/api/v1/integrations/home-assistant/sync",
+            axum::routing::post(sync_home_assistant),
+        )
+        .route(
+            "/api/v1/integrations/home-assistant/devices/{id}/power",
+            get(get_home_assistant_power).put(set_home_assistant_power),
+        )
+        .route(
+            "/api/v1/integrations/home-assistant/devices/{id}/camera",
+            get(home_assistant_camera),
+        )
         .route("/api/v1/monitoring/status", get(monitoring_status))
         .route("/api/v1/monitors", get(list_monitors).post(create_monitor))
         .route(
@@ -101,18 +135,37 @@ fn app(database: Option<PgPool>) -> Router {
         )
         .route("/api/v1/devices", get(list_devices).post(create_device))
         .route("/api/v1/devices/{id}", get(get_device))
+        .route("/api/v1/kiosks", get(list_kiosks).post(create_kiosk))
+        .route(
+            "/api/v1/kiosks/{id}",
+            axum::routing::put(update_kiosk).delete(delete_kiosk),
+        )
+        .route(
+            "/api/v1/kiosks/{id}/pairing-code",
+            axum::routing::post(rotate_kiosk_pairing_code),
+        )
+        .route("/api/v1/kiosk/dashboard", get(get_kiosk_dashboard))
+        .route(
+            "/api/v1/kiosk/logout",
+            axum::routing::post(logout_kiosk_device),
+        )
+        .route("/api/v1/kiosk/pair", axum::routing::post(pair_kiosk_device))
+        .route(
+            "/api/v1/kiosk/devices/{device_id}/power",
+            axum::routing::put(set_kiosk_device_power),
+        )
         .with_state(AppState {
             database,
             started_at: Instant::now(),
         })
 }
 
-async fn root() -> Redirect {
-    Redirect::temporary("/dashboard")
-}
-
 async fn dashboard() -> Html<&'static str> {
     Html(include_str!("../web/dashboard.html"))
+}
+
+async fn kiosk_dashboard() -> Html<&'static str> {
+    Html(include_str!("../web/kiosk.html"))
 }
 
 async fn dashboard_background() -> impl IntoResponse {
@@ -520,6 +573,387 @@ async fn require_owner(
     }
 }
 
+async fn require_admin(
+    pool: &PgPool,
+    headers: &axum::http::HeaderMap,
+) -> Result<Uuid, axum::http::StatusCode> {
+    let user_id = require_session(pool, headers).await?;
+    let is_admin = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM user_roles
+             JOIN roles ON roles.id = user_roles.role_id
+             WHERE user_roles.user_id = $1
+               AND roles.name IN ('owner', 'administrator')
+         )",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if is_admin {
+        Ok(user_id)
+    } else {
+        Err(axum::http::StatusCode::FORBIDDEN)
+    }
+}
+
+async fn require_operator(
+    pool: &PgPool,
+    headers: &axum::http::HeaderMap,
+) -> Result<Uuid, axum::http::StatusCode> {
+    let user_id = require_session(pool, headers).await?;
+    let can_control_devices = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM user_roles
+             JOIN roles ON roles.id = user_roles.role_id
+             WHERE user_roles.user_id = $1
+               AND roles.name IN ('owner', 'administrator', 'operator')
+         )",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if can_control_devices {
+        Ok(user_id)
+    } else {
+        Err(axum::http::StatusCode::FORBIDDEN)
+    }
+}
+
+async fn user_is_owner(pool: &PgPool, user_id: Uuid) -> Result<bool, axum::http::StatusCode> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM user_roles
+             JOIN roles ON roles.id = user_roles.role_id
+             WHERE user_roles.user_id = $1 AND roles.name = 'owner'
+         )",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct AdminUser {
+    id: Uuid,
+    email: String,
+    display_name: String,
+    role: String,
+    active: bool,
+    created_at: chrono::DateTime<Utc>,
+}
+
+const ADMIN_USER_SELECT: &str = "
+    SELECT u.id, u.email, u.display_name,
+           COALESCE((
+               SELECT r.name
+               FROM user_roles ur
+               JOIN roles r ON r.id = ur.role_id
+               WHERE ur.user_id = u.id
+               ORDER BY CASE r.name
+                   WHEN 'owner' THEN 0
+                   WHEN 'administrator' THEN 1
+                   WHEN 'operator' THEN 2
+                   ELSE 3
+               END
+               LIMIT 1
+           ), 'viewer') AS role,
+           u.active, u.created_at
+    FROM users u";
+
+#[derive(Deserialize)]
+struct CreateAdminUser {
+    email: String,
+    display_name: String,
+    password: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateAdminUser {
+    display_name: String,
+    password: Option<String>,
+    role: String,
+    active: bool,
+}
+
+fn valid_admin_email(email: &str) -> bool {
+    if email.len() > 254 || email.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+}
+
+fn valid_admin_role(role: &str) -> bool {
+    matches!(role, "administrator" | "operator" | "viewer")
+}
+
+async fn read_admin_user(pool: &PgPool, id: Uuid) -> Result<AdminUser, axum::http::StatusCode> {
+    sqlx::query_as::<_, AdminUser>(&format!("{ADMIN_USER_SELECT} WHERE u.id = $1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(axum::http::StatusCode::NOT_FOUND)
+}
+
+async fn list_admin_users(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<AdminUser>>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_admin(&pool, &headers).await?;
+    let users = sqlx::query_as::<_, AdminUser>(&format!(
+        "{ADMIN_USER_SELECT} ORDER BY u.created_at, u.email"
+    ))
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(users))
+}
+
+async fn create_admin_user(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<CreateAdminUser>,
+) -> Result<(axum::http::StatusCode, Json<AdminUser>), axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    let acting_user = require_admin(&pool, &headers).await?;
+    let email = input.email.trim().to_lowercase();
+    let display_name = input.display_name.trim();
+    if !valid_admin_email(&email)
+        || display_name.is_empty()
+        || display_name.chars().count() > 80
+        || !(8..=128).contains(&input.password.chars().count())
+        || !valid_admin_role(&input.role)
+    {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    if input.role == "administrator" && !user_is_owner(&pool, acting_user).await? {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    let password_hash = hash_password(&input.password)
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO users (email, password_hash, display_name)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (email) DO NOTHING
+         RETURNING id",
+    )
+    .bind(email)
+    .bind(password_hash)
+    .bind(display_name)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::CONFLICT)?;
+    let assigned_role = sqlx::query(
+        "INSERT INTO user_roles (user_id, role_id)
+         SELECT $1, id FROM roles WHERE name = $2",
+    )
+    .bind(user_id)
+    .bind(&input.role)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if assigned_role.rows_affected() != 1 {
+        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user = read_admin_user(&pool, user_id).await?;
+    Ok((axum::http::StatusCode::CREATED, Json(user)))
+}
+
+async fn update_admin_user(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<UpdateAdminUser>,
+) -> Result<Json<AdminUser>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    let acting_user = require_admin(&pool, &headers).await?;
+    if !valid_admin_role(&input.role)
+        || input.display_name.trim().is_empty()
+        || input.display_name.trim().chars().count() > 80
+        || input
+            .password
+            .as_ref()
+            .is_some_and(|password| !(8..=128).contains(&password.chars().count()))
+    {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    if id == acting_user {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    let target_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !target_exists {
+        return Err(axum::http::StatusCode::NOT_FOUND);
+    }
+    let target_is_owner = user_is_owner(&pool, id).await?;
+    let acting_is_owner = user_is_owner(&pool, acting_user).await?;
+    let target_is_admin = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+             WHERE ur.user_id = $1 AND r.name = 'administrator'
+         )",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if target_is_owner || ((target_is_admin || input.role == "administrator") && !acting_is_owner) {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    let password_hash = input
+        .password
+        .as_deref()
+        .map(hash_password)
+        .transpose()
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE users
+         SET display_name = $2,
+             active = $3,
+             password_hash = COALESCE($4, password_hash),
+             updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(input.display_name.trim())
+    .bind(input.active)
+    .bind(password_hash)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let assigned_role = sqlx::query(
+        "INSERT INTO user_roles (user_id, role_id)
+         SELECT $1, id FROM roles WHERE name = $2",
+    )
+    .bind(id)
+    .bind(input.role)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if assigned_role.rows_affected() != 1 {
+        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    sqlx::query(
+        "UPDATE sessions SET revoked_at = NOW()
+         WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(read_admin_user(&pool, id).await?))
+}
+
+#[derive(Serialize)]
+struct AdminSettings {
+    doorbell_display_seconds: i64,
+}
+
+#[derive(Deserialize)]
+struct UpdateAdminSettings {
+    doorbell_display_seconds: i64,
+}
+
+async fn get_admin_settings(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<AdminSettings>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_admin(&pool, &headers).await?;
+    Ok(Json(AdminSettings {
+        doorbell_display_seconds: get_doorbell_display_seconds(&pool).await?,
+    }))
+}
+
+async fn update_admin_settings(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<UpdateAdminSettings>,
+) -> Result<Json<AdminSettings>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
+    if !(5..=300).contains(&input.doorbell_display_seconds) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    sqlx::query(
+        "INSERT INTO system_settings (key, value)
+         VALUES ('doorbell_display_seconds', $1)
+         ON CONFLICT (key) DO UPDATE
+         SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(input.doorbell_display_seconds.to_string())
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(AdminSettings {
+        doorbell_display_seconds: input.doorbell_display_seconds,
+    }))
+}
+
+async fn get_doorbell_display_seconds(pool: &PgPool) -> Result<i64, axum::http::StatusCode> {
+    let value = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM system_settings WHERE key = 'doorbell_display_seconds'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .unwrap_or_else(|| "30".to_string());
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|seconds| (5..=300).contains(seconds))
+        .ok_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 #[derive(Serialize)]
 struct SessionSettings {
     session_ttl_hours: i64,
@@ -537,7 +971,7 @@ async fn get_session_settings(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-    require_owner(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
     let value = get_session_ttl_hours(&pool).await?;
     Ok(Json(SessionSettings {
         session_ttl_hours: value,
@@ -553,7 +987,7 @@ async fn update_session_settings(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_csrf(&pool, &headers).await?;
-    require_owner(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
     if !(1..=720).contains(&input.session_ttl_hours) {
         return Err(axum::http::StatusCode::BAD_REQUEST);
     }
@@ -822,14 +1256,17 @@ async fn doorbell_event(
     if !valid_device {
         return Err(axum::http::StatusCode::NOT_FOUND);
     }
+    let display_seconds = get_doorbell_display_seconds(&pool).await?;
+    let expires_at = Utc::now() + Duration::seconds(display_seconds);
     let event = sqlx::query_as::<_, SecurityEvent>(
         "INSERT INTO security_events (
              kind, source_device_id, title, expires_at
          )
-         VALUES ('doorbell', $1, 'Es hat geklingelt', NOW() + INTERVAL '30 seconds')
+         VALUES ('doorbell', $1, 'Es hat geklingelt', $2)
          RETURNING id, kind, source_device_id, title, status, created_at, expires_at",
     )
     .bind(input.device_id)
+    .bind(expires_at)
     .fetch_one(&pool)
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1590,7 +2027,7 @@ async fn get_tapo_power(
     let pool = state
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-    require_owner(&pool, &headers).await?;
+    require_session(&pool, &headers).await?;
     let target = load_tapo_power_target(&pool, device_id).await?;
     let (address, port) = tapo_target_address(&target)?;
     let password = load_tapo_password(&pool, &target).await?;
@@ -1627,7 +2064,7 @@ async fn set_tapo_power(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     require_csrf(&pool, &headers).await?;
-    require_owner(&pool, &headers).await?;
+    require_operator(&pool, &headers).await?;
     let target = load_tapo_power_target(&pool, device_id).await?;
     let (address, port) = tapo_target_address(&target)?;
     let password = load_tapo_password(&pool, &target).await?;
@@ -1663,6 +2100,660 @@ async fn set_tapo_power(
     ))
 }
 
+#[derive(Serialize)]
+struct HomeAssistantStatus {
+    configured: bool,
+    base_url: Option<String>,
+    status: Option<String>,
+    last_synced_at: Option<chrono::DateTime<Utc>>,
+    imported_entities: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct HomeAssistantConnection {
+    base_url: String,
+    access_token_ciphertext: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct ConnectHomeAssistant {
+    base_url: String,
+    access_token: String,
+}
+
+#[derive(Serialize)]
+struct HomeAssistantSyncResult {
+    imported: usize,
+}
+
+#[derive(Serialize)]
+struct HomeAssistantPowerState {
+    device_id: Uuid,
+    enabled: bool,
+    confirmed: bool,
+}
+
+fn parse_home_assistant_url(value: &str) -> Result<Url, axum::http::StatusCode> {
+    let url = Url::parse(value.trim()).map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let host = url.host_str().ok_or(axum::http::StatusCode::BAD_REQUEST)?;
+    if url.scheme() == "http" {
+        let is_loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback());
+        if !is_loopback {
+            return Err(axum::http::StatusCode::BAD_REQUEST);
+        }
+    }
+    let normalized = format!("{}/", url.as_str().trim_end_matches('/'));
+    Url::parse(&normalized).map_err(|_| axum::http::StatusCode::BAD_REQUEST)
+}
+
+fn home_assistant_client() -> Result<Client, axum::http::StatusCode> {
+    Client::builder()
+        .connect_timeout(StdDuration::from_secs(8))
+        .timeout(StdDuration::from_secs(30))
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn home_assistant_api_url(base_url: &str, path: &str) -> Result<Url, axum::http::StatusCode> {
+    parse_home_assistant_url(base_url)?
+        .join(path)
+        .map_err(|_| axum::http::StatusCode::BAD_REQUEST)
+}
+
+fn home_assistant_entity_parts(entity_id: &str) -> Option<(&str, &str)> {
+    let (domain, object_id) = entity_id.split_once('.')?;
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    };
+    (valid_segment(domain) && valid_segment(object_id)).then_some((domain, object_id))
+}
+
+async fn load_home_assistant_connection(
+    pool: &PgPool,
+) -> Result<(HomeAssistantConnection, String), axum::http::StatusCode> {
+    let connection = sqlx::query_as::<_, HomeAssistantConnection>(
+        "SELECT base_url, access_token_ciphertext
+         FROM home_assistant_connection WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    let secret_box = integrations::secrets::SecretBox::from_env()
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = secret_box
+        .decrypt(
+            b"home-assistant:connection",
+            &connection.access_token_ciphertext,
+        )
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token =
+        String::from_utf8(token).map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((connection, token))
+}
+
+async fn home_assistant_status(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<HomeAssistantStatus>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_admin(&pool, &headers).await?;
+    let connection = sqlx::query_as::<_, (String, String, Option<chrono::DateTime<Utc>>)>(
+        "SELECT base_url, status, last_synced_at
+         FROM home_assistant_connection WHERE id = 1",
+    )
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let imported_entities = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM devices
+         WHERE integration = 'home_assistant' AND active = TRUE",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (base_url, status, last_synced_at) = connection
+        .map(|(url, status, synced_at)| (Some(url), Some(status), synced_at))
+        .unwrap_or((None, None, None));
+    Ok(Json(HomeAssistantStatus {
+        configured: base_url.is_some(),
+        base_url,
+        status,
+        last_synced_at,
+        imported_entities,
+    }))
+}
+
+async fn connect_home_assistant(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<ConnectHomeAssistant>,
+) -> Result<Json<HomeAssistantStatus>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
+    let base_url = parse_home_assistant_url(&input.base_url)?;
+    let token = input.access_token.trim();
+    if token.is_empty() || token.len() > 4096 || token.chars().any(char::is_whitespace) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let client = home_assistant_client()?;
+    let api_url = base_url
+        .join("api/")
+        .map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
+    let response = client
+        .get(api_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    if !response.status().is_success() {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    let secret_box = integrations::secrets::SecretBox::from_env()
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let token_ciphertext = secret_box
+        .encrypt(b"home-assistant:connection", token.as_bytes())
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO home_assistant_connection (id, base_url, access_token_ciphertext, status)
+         VALUES (1, $1, $2, 'connected')
+         ON CONFLICT (id) DO UPDATE
+         SET base_url = EXCLUDED.base_url,
+             access_token_ciphertext = EXCLUDED.access_token_ciphertext,
+             status = 'connected',
+             last_synced_at = NULL,
+             updated_at = NOW()",
+    )
+    .bind(base_url.as_str().trim_end_matches('/'))
+    .bind(token_ciphertext)
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE devices SET connection_status = 'disconnected', updated_at = NOW()
+         WHERE integration = 'home_assistant'",
+    )
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let connection = sqlx::query_as::<_, (String, String, Option<chrono::DateTime<Utc>>)>(
+        "SELECT base_url, status, last_synced_at
+         FROM home_assistant_connection WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let imported_entities = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM devices
+         WHERE integration = 'home_assistant' AND active = TRUE",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(HomeAssistantStatus {
+        configured: true,
+        base_url: Some(connection.0),
+        status: Some(connection.1),
+        last_synced_at: connection.2,
+        imported_entities,
+    }))
+}
+
+async fn disconnect_home_assistant(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::http::StatusCode, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
+    sqlx::query("DELETE FROM home_assistant_connection WHERE id = 1")
+        .execute(&pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE devices SET connection_status = 'disconnected', updated_at = NOW()
+         WHERE integration = 'home_assistant'",
+    )
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn sync_home_assistant(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<HomeAssistantSyncResult>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_admin(&pool, &headers).await?;
+    let imported = perform_home_assistant_sync(&pool).await?;
+    Ok(Json(HomeAssistantSyncResult { imported }))
+}
+
+async fn perform_home_assistant_sync(pool: &PgPool) -> Result<usize, axum::http::StatusCode> {
+    sqlx::query(
+        "UPDATE home_assistant_connection SET status = 'syncing', updated_at = NOW()
+         WHERE id = 1",
+    )
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let result = sync_home_assistant_entities(pool).await;
+    match result {
+        Ok(imported) => {
+            sqlx::query(
+                "UPDATE home_assistant_connection
+                 SET status = 'connected', last_synced_at = NOW(), updated_at = NOW()
+                 WHERE id = 1",
+            )
+            .execute(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(imported)
+        }
+        Err(status) => {
+            sqlx::query(
+                "UPDATE home_assistant_connection SET status = 'sync_failed', updated_at = NOW()
+                 WHERE id = 1",
+            )
+            .execute(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+            sqlx::query(
+                "UPDATE devices SET connection_status = 'degraded', updated_at = NOW()
+                 WHERE integration = 'home_assistant' AND connection_status = 'connected'",
+            )
+            .execute(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+            Err(status)
+        }
+    }
+}
+
+async fn sync_home_assistant_entities(pool: &PgPool) -> Result<usize, axum::http::StatusCode> {
+    let (connection, token) = load_home_assistant_connection(pool).await?;
+    let url = home_assistant_api_url(&connection.base_url, "api/states")?;
+    let response = home_assistant_client()?
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    if !response.status().is_success() {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    let states = response
+        .json::<Vec<Value>>()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    sqlx::query(
+        "UPDATE devices SET connection_status = 'disconnected', updated_at = NOW()
+         WHERE integration = 'home_assistant'",
+    )
+    .execute(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut imported = 0usize;
+    for state in states {
+        let Some(entity_id) = state.get("entity_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((domain, _)) = home_assistant_entity_parts(entity_id) else {
+            continue;
+        };
+        let capability = match domain {
+            "camera" => Some("camera.snapshot"),
+            "switch" => Some("switch.power"),
+            "light" => Some("light.power"),
+            "sensor" | "binary_sensor" => Some("sensor.state"),
+            _ => continue,
+        };
+        let current_state = state
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let attributes = state.get("attributes");
+        let name = attributes
+            .and_then(|attributes| attributes.get("friendly_name"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(entity_id);
+        let manufacturer = attributes
+            .and_then(|attributes| attributes.get("manufacturer"))
+            .and_then(Value::as_str)
+            .filter(|manufacturer| !manufacturer.trim().is_empty())
+            .unwrap_or("Home Assistant");
+        let model = attributes
+            .and_then(|attributes| attributes.get("model"))
+            .and_then(Value::as_str)
+            .filter(|model| !model.trim().is_empty())
+            .unwrap_or(domain);
+        let firmware = attributes
+            .and_then(|attributes| attributes.get("sw_version"))
+            .and_then(Value::as_str);
+        let connection_status = if matches!(current_state, "unavailable" | "unknown") {
+            "disconnected"
+        } else {
+            "connected"
+        };
+        let device_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO devices (
+                 name, manufacturer, model, firmware, connection_status,
+                 integration, integration_device_id
+             )
+             VALUES ($1, $2, $3, $4, $5, 'home_assistant', $6)
+             ON CONFLICT (integration, integration_device_id)
+             WHERE integration_device_id IS NOT NULL
+             DO UPDATE SET
+                 name = EXCLUDED.name,
+                 manufacturer = EXCLUDED.manufacturer,
+                 model = EXCLUDED.model,
+                 firmware = EXCLUDED.firmware,
+                 connection_status = EXCLUDED.connection_status,
+                 active = TRUE,
+                 updated_at = NOW()
+             RETURNING id",
+        )
+        .bind(name)
+        .bind(manufacturer)
+        .bind(model)
+        .bind(firmware)
+        .bind(connection_status)
+        .bind(entity_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        sqlx::query(
+            "INSERT INTO home_assistant_entities (device_id, entity_id, domain)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (device_id) DO UPDATE
+             SET entity_id = EXCLUDED.entity_id,
+                 domain = EXCLUDED.domain,
+                 updated_at = NOW()",
+        )
+        .bind(device_id)
+        .bind(entity_id)
+        .bind(domain)
+        .execute(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        sqlx::query("DELETE FROM device_capabilities WHERE device_id = $1")
+            .bind(device_id)
+            .execute(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        sqlx::query(
+            "INSERT INTO device_capabilities (device_id, capability)
+             VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(device_id)
+        .bind(capability)
+        .execute(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        sqlx::query(
+            "INSERT INTO device_properties (device_id, property, value, source)
+             VALUES ($1, 'home_assistant.state', to_jsonb($2::text), 'home_assistant')
+             ON CONFLICT (device_id, property)
+             DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = NOW()",
+        )
+        .bind(device_id)
+        .bind(current_state)
+        .execute(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        if matches!(domain, "switch" | "light") && matches!(current_state, "on" | "off") {
+            let property = if domain == "light" {
+                "light.power"
+            } else {
+                "switch.power"
+            };
+            sqlx::query(
+                "INSERT INTO device_properties (device_id, property, value, source)
+                 VALUES ($1, $2, to_jsonb($3::boolean), 'home_assistant')
+                 ON CONFLICT (device_id, property)
+                 DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = NOW()",
+            )
+            .bind(device_id)
+            .bind(property)
+            .bind(current_state == "on")
+            .execute(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
+        imported += 1;
+    }
+    Ok(imported)
+}
+
+async fn load_home_assistant_entity(
+    pool: &PgPool,
+    device_id: Uuid,
+) -> Result<(String, String), axum::http::StatusCode> {
+    let entity = sqlx::query_as::<_, (String, String)>(
+        "SELECT e.entity_id, e.domain
+         FROM home_assistant_entities e
+         JOIN devices d ON d.id = e.device_id
+         WHERE e.device_id = $1 AND d.active = TRUE",
+    )
+    .bind(device_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    if home_assistant_entity_parts(&entity.0).map(|(domain, _)| domain) != Some(entity.1.as_str()) {
+        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(entity)
+}
+
+async fn set_home_assistant_power(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<SetTapoPower>,
+) -> Result<Json<HomeAssistantPowerState>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_operator(&pool, &headers).await?;
+    let (entity_id, domain) = load_home_assistant_entity(&pool, device_id).await?;
+    if !matches!(domain.as_str(), "switch" | "light") {
+        return Err(axum::http::StatusCode::NOT_FOUND);
+    }
+    let (connection, token) = load_home_assistant_connection(&pool).await?;
+    let service = if input.enabled { "turn_on" } else { "turn_off" };
+    let service_url = home_assistant_api_url(
+        &connection.base_url,
+        &format!("api/services/{domain}/{service}"),
+    )?;
+    let response = home_assistant_client()?
+        .post(service_url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "entity_id": entity_id }))
+        .send()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    if !response.status().is_success() {
+        sqlx::query(
+            "UPDATE devices SET connection_status = 'degraded', updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(device_id)
+        .execute(&pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    let state_url =
+        home_assistant_api_url(&connection.base_url, &format!("api/states/{entity_id}"))?;
+    let current_state = home_assistant_client()?
+        .get(state_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    if !current_state.status().is_success() {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    let state = current_state
+        .json::<Value>()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    let reported_state = state
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or(axum::http::StatusCode::BAD_GATEWAY)?;
+    let reported_enabled = match reported_state {
+        "on" => true,
+        "off" => false,
+        _ => return Err(axum::http::StatusCode::BAD_GATEWAY),
+    };
+    let property = if domain == "light" {
+        "light.power"
+    } else {
+        "switch.power"
+    };
+    sqlx::query(
+        "INSERT INTO device_properties (device_id, property, value, source)
+         VALUES ($1, $2, to_jsonb($3::boolean), 'home_assistant')
+         ON CONFLICT (device_id, property)
+         DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = NOW()",
+    )
+    .bind(device_id)
+    .bind(property)
+    .bind(reported_enabled)
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO device_properties (device_id, property, value, source)
+         VALUES ($1, 'home_assistant.state', to_jsonb($2::text), 'home_assistant')
+         ON CONFLICT (device_id, property)
+         DO UPDATE SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = NOW()",
+    )
+    .bind(device_id)
+    .bind(reported_state)
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if reported_enabled != input.enabled {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    Ok(Json(HomeAssistantPowerState {
+        device_id,
+        enabled: reported_enabled,
+        confirmed: true,
+    }))
+}
+
+async fn get_home_assistant_power(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<HomeAssistantPowerState>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_session(&pool, &headers).await?;
+    let (_, domain) = load_home_assistant_entity(&pool, device_id).await?;
+    let property = match domain.as_str() {
+        "light" => "light.power",
+        "switch" => "switch.power",
+        _ => return Err(axum::http::StatusCode::NOT_FOUND),
+    };
+    let enabled = sqlx::query_scalar::<_, String>(
+        "SELECT value #>> '{}'
+         FROM device_properties
+         WHERE device_id = $1 AND property = $2",
+    )
+    .bind(device_id)
+    .bind(property)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::BAD_GATEWAY)?
+    .parse::<bool>()
+    .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    Ok(Json(HomeAssistantPowerState {
+        device_id,
+        enabled,
+        confirmed: true,
+    }))
+}
+
+async fn home_assistant_camera(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_session(&pool, &headers).await?;
+    let (entity_id, domain) = load_home_assistant_entity(&pool, device_id).await?;
+    if domain != "camera" {
+        return Err(axum::http::StatusCode::NOT_FOUND);
+    }
+    let (connection, token) = load_home_assistant_connection(&pool).await?;
+    let image_url = home_assistant_api_url(
+        &connection.base_url,
+        &format!("api/camera_proxy/{entity_id}"),
+    )?;
+    let response = home_assistant_client()?
+        .get(image_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    if !response.status().is_success() {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    let content_type = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "image/jpeg".to_string());
+    let image = response
+        .bytes()
+        .await
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)?;
+    Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(Body::from(image))
+        .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 struct Device {
     id: Uuid,
@@ -1671,6 +2762,8 @@ struct Device {
     model: String,
     firmware: Option<String>,
     connection_status: String,
+    current_state: Option<String>,
+    integration: Option<String>,
     active: bool,
     capabilities: Vec<String>,
     created_at: chrono::DateTime<chrono::Utc>,
@@ -1695,7 +2788,11 @@ async fn list_devices(
     require_session(&pool, &headers).await?;
     let devices = sqlx::query_as::<_, Device>(
         "SELECT d.id, d.name, d.manufacturer, d.model, d.firmware, d.connection_status,
-                d.active, COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
+                (SELECT p.value #>> '{}'
+                 FROM device_properties p
+                 WHERE p.device_id = d.id AND p.property = 'home_assistant.state') AS current_state,
+                d.integration, d.active,
+                COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
                                   ARRAY[]::TEXT[]) AS capabilities,
                 d.created_at, d.updated_at
          FROM devices d
@@ -1721,7 +2818,11 @@ async fn get_device(
     require_session(&pool, &headers).await?;
     let device = sqlx::query_as::<_, Device>(
         "SELECT d.id, d.name, d.manufacturer, d.model, d.firmware, d.connection_status,
-                d.active, COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
+                (SELECT p.value #>> '{}'
+                 FROM device_properties p
+                 WHERE p.device_id = d.id AND p.property = 'home_assistant.state') AS current_state,
+                d.integration, d.active,
+                COALESCE(array_agg(c.capability) FILTER (WHERE c.capability IS NOT NULL),
                                   ARRAY[]::TEXT[]) AS capabilities,
                 d.created_at, d.updated_at
          FROM devices d
@@ -1778,6 +2879,512 @@ async fn create_device(
     Ok((axum::http::StatusCode::CREATED, Json(device)))
 }
 
+#[derive(Clone, Serialize, sqlx::FromRow)]
+struct KioskDevice {
+    id: Uuid,
+    name: String,
+    location: Option<String>,
+    widgets: Vec<String>,
+    device_ids: Vec<Uuid>,
+    controls_enabled: bool,
+    active: bool,
+    last_seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize)]
+struct KioskConfigInput {
+    name: String,
+    location: Option<String>,
+    widgets: Vec<String>,
+    device_ids: Vec<Uuid>,
+    controls_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct CreatedKiosk {
+    #[serde(flatten)]
+    kiosk: KioskDevice,
+    pairing_code: String,
+}
+
+#[derive(Serialize)]
+struct NewKioskPairingCode {
+    pairing_code: String,
+}
+
+#[derive(Deserialize)]
+struct PairKioskInput {
+    pairing_code: String,
+}
+
+#[derive(Serialize)]
+struct PairedKiosk {
+    token: String,
+    dashboard: KioskDashboardData,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct KioskDashboardDevice {
+    id: Uuid,
+    name: String,
+    manufacturer: String,
+    model: String,
+    connection_status: String,
+    integration: Option<String>,
+    capabilities: Vec<String>,
+    switch_power: Option<bool>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct KioskDashboardEvent {
+    kind: String,
+    title: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+struct KioskDashboardData {
+    id: Uuid,
+    name: String,
+    location: Option<String>,
+    widgets: Vec<String>,
+    controls_enabled: bool,
+    security_mode: Option<String>,
+    devices: Vec<KioskDashboardDevice>,
+    events: Vec<KioskDashboardEvent>,
+}
+
+fn valid_kiosk_config(input: &KioskConfigInput) -> bool {
+    let name = input.name.trim();
+    let location = input.location.as_deref().unwrap_or_default().trim();
+    let valid_widgets = !input.widgets.is_empty()
+        && input.widgets.len() <= 3
+        && input
+            .widgets
+            .iter()
+            .all(|widget| matches!(widget.as_str(), "security" | "devices" | "events"))
+        && input
+            .widgets
+            .iter()
+            .enumerate()
+            .all(|(index, widget)| !input.widgets[..index].contains(widget));
+    let mut device_ids = input.device_ids.clone();
+    device_ids.sort_unstable();
+    device_ids.dedup();
+    !name.is_empty()
+        && name.chars().count() <= 80
+        && location.chars().count() <= 80
+        && valid_widgets
+        && device_ids.len() == input.device_ids.len()
+        && device_ids.len() <= 128
+}
+
+async fn validate_kiosk_devices(
+    pool: &PgPool,
+    device_ids: &[Uuid],
+) -> Result<(), axum::http::StatusCode> {
+    if device_ids.is_empty() {
+        return Ok(());
+    }
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM devices WHERE id = ANY($1) AND active = TRUE",
+    )
+    .bind(device_ids.to_vec())
+    .fetch_one(pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if count != device_ids.len() as i64 {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn new_kiosk_token() -> String {
+    format!(
+        "{}{}",
+        SaltString::generate(&mut OsRng),
+        SaltString::generate(&mut OsRng)
+    )
+}
+
+async fn list_kiosks(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<KioskDevice>>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_session(&pool, &headers).await?;
+    let kiosks = sqlx::query_as::<_, KioskDevice>(
+        "SELECT id, name, location, widgets, device_ids, controls_enabled, active,
+                last_seen_at, created_at, updated_at
+         FROM kiosk_devices
+         ORDER BY created_at DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(kiosks))
+}
+
+async fn create_kiosk(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<KioskConfigInput>,
+) -> Result<(axum::http::StatusCode, Json<CreatedKiosk>), axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_owner(&pool, &headers).await?;
+    if !valid_kiosk_config(&input) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    validate_kiosk_devices(&pool, &input.device_ids).await?;
+
+    let pairing_code = new_kiosk_token();
+    let kiosk = sqlx::query_as::<_, KioskDevice>(
+        "INSERT INTO kiosk_devices
+            (name, location, pairing_code_hash, pairing_expires_at,
+             widgets, device_ids, controls_enabled)
+         VALUES ($1, $2, $3, NOW() + INTERVAL '10 minutes', $4, $5, $6)
+         RETURNING id, name, location, widgets, device_ids, controls_enabled, active,
+                   last_seen_at, created_at, updated_at",
+    )
+    .bind(input.name.trim())
+    .bind(
+        input
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    )
+    .bind(digest_value(&pairing_code))
+    .bind(&input.widgets)
+    .bind(&input.device_ids)
+    .bind(input.controls_enabled)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(CreatedKiosk {
+            kiosk,
+            pairing_code,
+        }),
+    ))
+}
+
+async fn update_kiosk(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<KioskConfigInput>,
+) -> Result<Json<KioskDevice>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_owner(&pool, &headers).await?;
+    if !valid_kiosk_config(&input) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    validate_kiosk_devices(&pool, &input.device_ids).await?;
+
+    let kiosk = sqlx::query_as::<_, KioskDevice>(
+        "UPDATE kiosk_devices
+         SET name = $2, location = $3, widgets = $4, device_ids = $5,
+             controls_enabled = $6, updated_at = NOW()
+         WHERE id = $1 AND active = TRUE
+         RETURNING id, name, location, widgets, device_ids, controls_enabled, active,
+                   last_seen_at, created_at, updated_at",
+    )
+    .bind(id)
+    .bind(input.name.trim())
+    .bind(
+        input
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    )
+    .bind(&input.widgets)
+    .bind(&input.device_ids)
+    .bind(input.controls_enabled)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    Ok(Json(kiosk))
+}
+
+async fn delete_kiosk(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::http::StatusCode, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_owner(&pool, &headers).await?;
+    let affected = sqlx::query("DELETE FROM kiosk_devices WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+        .rows_affected();
+    if affected == 0 {
+        return Err(axum::http::StatusCode::NOT_FOUND);
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn rotate_kiosk_pairing_code(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<NewKioskPairingCode>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    require_csrf(&pool, &headers).await?;
+    require_owner(&pool, &headers).await?;
+    let pairing_code = new_kiosk_token();
+    let affected = sqlx::query(
+        "UPDATE kiosk_devices
+         SET token_hash = NULL, pairing_code_hash = $2,
+             pairing_expires_at = NOW() + INTERVAL '10 minutes',
+             last_seen_at = NULL, updated_at = NOW()
+         WHERE id = $1 AND active = TRUE",
+    )
+    .bind(id)
+    .bind(digest_value(&pairing_code))
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .rows_affected();
+    if affected == 0 {
+        return Err(axum::http::StatusCode::NOT_FOUND);
+    }
+    Ok(Json(NewKioskPairingCode { pairing_code }))
+}
+
+fn kiosk_bearer_token(headers: &axum::http::HeaderMap) -> Result<String, axum::http::StatusCode> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .ok_or(axum::http::StatusCode::UNAUTHORIZED)
+}
+
+async fn pair_kiosk_device(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(input): Json<PairKioskInput>,
+) -> Result<Json<PairedKiosk>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    if input.pairing_code.is_empty() || input.pairing_code.len() > 128 {
+        return Err(axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    let token = new_kiosk_token();
+    let kiosk = sqlx::query_as::<_, KioskDevice>(
+        "UPDATE kiosk_devices
+         SET token_hash = $1, pairing_code_hash = NULL, pairing_expires_at = NULL,
+             last_seen_at = NOW(), updated_at = NOW()
+         WHERE pairing_code_hash = $2 AND pairing_expires_at > NOW() AND active = TRUE
+         RETURNING id, name, location, widgets, device_ids, controls_enabled, active,
+                   last_seen_at, created_at, updated_at",
+    )
+    .bind(digest_value(&token))
+    .bind(digest_value(&input.pairing_code))
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    let dashboard = load_kiosk_dashboard(&pool, kiosk).await?;
+    Ok(Json(PairedKiosk { token, dashboard }))
+}
+
+async fn get_kiosk_dashboard(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<KioskDashboardData>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = kiosk_bearer_token(&headers)?;
+    let kiosk = sqlx::query_as::<_, KioskDevice>(
+        "UPDATE kiosk_devices
+         SET last_seen_at = NOW()
+         WHERE token_hash = $1 AND active = TRUE
+         RETURNING id, name, location, widgets, device_ids, controls_enabled, active,
+                   last_seen_at, created_at, updated_at",
+    )
+    .bind(digest_value(&token))
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+
+    Ok(Json(load_kiosk_dashboard(&pool, kiosk).await?))
+}
+
+async fn logout_kiosk_device(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::http::StatusCode, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = kiosk_bearer_token(&headers)?;
+    let affected = sqlx::query(
+        "UPDATE kiosk_devices
+         SET token_hash = NULL, last_seen_at = NULL, updated_at = NOW()
+         WHERE token_hash = $1 AND active = TRUE",
+    )
+    .bind(digest_value(&token))
+    .execute(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .rows_affected();
+    if affected == 0 {
+        return Err(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn load_kiosk_dashboard(
+    pool: &PgPool,
+    kiosk: KioskDevice,
+) -> Result<KioskDashboardData, axum::http::StatusCode> {
+    let security_mode = if kiosk.widgets.iter().any(|widget| widget == "security") {
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM system_settings WHERE key = 'security_mode'",
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    } else {
+        None
+    };
+    let devices =
+        if kiosk.widgets.iter().any(|widget| widget == "devices") && !kiosk.device_ids.is_empty() {
+            sqlx::query_as::<_, KioskDashboardDevice>(
+                "SELECT d.id, d.name, d.manufacturer, d.model, d.connection_status,
+                    d.integration,
+                    COALESCE(array_agg(c.capability)
+                        FILTER (WHERE c.capability IS NOT NULL), ARRAY[]::TEXT[]) AS capabilities,
+                    (
+                        SELECT CASE WHEN jsonb_typeof(p.value) = 'boolean'
+                                    THEN (p.value #>> '{}')::BOOLEAN
+                                    ELSE NULL END
+                        FROM device_properties p
+                        WHERE p.device_id = d.id AND p.property = 'switch.power'
+                    ) AS switch_power
+             FROM devices d
+             LEFT JOIN device_capabilities c ON c.device_id = d.id
+             WHERE d.id = ANY($1) AND d.active = TRUE
+             GROUP BY d.id
+             ORDER BY array_position($1::UUID[], d.id)",
+            )
+            .bind(&kiosk.device_ids)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+        } else {
+            Vec::new()
+        };
+    let events = if kiosk.widgets.iter().any(|widget| widget == "events") {
+        sqlx::query_as::<_, KioskDashboardEvent>(
+            "SELECT kind, title, created_at
+             FROM security_events
+             WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())
+             ORDER BY created_at DESC
+             LIMIT 10",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    } else {
+        Vec::new()
+    };
+
+    Ok(KioskDashboardData {
+        id: kiosk.id,
+        name: kiosk.name,
+        location: kiosk.location,
+        widgets: kiosk.widgets,
+        controls_enabled: kiosk.controls_enabled,
+        security_mode,
+        devices,
+        events,
+    })
+}
+
+async fn set_kiosk_device_power(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<SetTapoPower>,
+) -> Result<Json<TapoPowerState>, axum::http::StatusCode> {
+    let pool = state
+        .database
+        .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = kiosk_bearer_token(&headers)?;
+    let allowed = sqlx::query_scalar::<_, bool>(
+        "SELECT controls_enabled AND 'devices' = ANY(widgets)
+                AND $2 = ANY(device_ids)
+         FROM kiosk_devices
+         WHERE token_hash = $1 AND active = TRUE",
+    )
+    .bind(digest_value(&token))
+    .bind(device_id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(axum::http::StatusCode::UNAUTHORIZED)?;
+    if !allowed {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+
+    let target = load_tapo_power_target(&pool, device_id).await?;
+    let (address, port) = tapo_target_address(&target)?;
+    let password = load_tapo_password(&pool, &target).await?;
+    let enabled = match integrations::tapo::set_plug_power(
+        &target.email,
+        &password,
+        &target.model,
+        address,
+        port,
+        input.enabled,
+    )
+    .await
+    {
+        Ok(enabled) => enabled,
+        Err(_) => {
+            mark_tapo_device_degraded(&pool, device_id).await?;
+            return Err(axum::http::StatusCode::BAD_GATEWAY);
+        }
+    };
+    persist_tapo_power_state(&pool, device_id, enabled).await?;
+    if enabled != input.enabled {
+        return Err(axum::http::StatusCode::BAD_GATEWAY);
+    }
+    Ok(Json(TapoPowerState {
+        device_id,
+        enabled,
+        confirmed: true,
+    }))
+}
+
 #[tokio::main]
 async fn main() {
     let bind = std::env::var("NOVOSECURE_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
@@ -1800,6 +3407,32 @@ async fn main() {
         }
         Err(_) => None,
     };
+
+    if let Some(pool) = database.clone() {
+        tokio::spawn(async move {
+            let mut sync_interval = tokio::time::interval(StdDuration::from_secs(300));
+            sync_interval.tick().await;
+            loop {
+                sync_interval.tick().await;
+                let configured = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM home_assistant_connection WHERE id = 1)",
+                )
+                .fetch_one(&pool)
+                .await;
+                match configured {
+                    Ok(true) => {
+                        if let Err(status) = perform_home_assistant_sync(&pool).await {
+                            eprintln!("Home Assistant scheduled sync failed: {status}");
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        eprintln!("Home Assistant scheduled sync could not check configuration")
+                    }
+                }
+            }
+        });
+    }
 
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -1826,19 +3459,50 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn root_redirects_to_dashboard() {
+    async fn root_serves_dashboard_directly() {
         let response = app(None)
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
                 .headers()
-                .get(axum::http::header::LOCATION)
+                .get(axum::http::header::CONTENT_TYPE)
                 .unwrap(),
-            "/dashboard"
+            "text/html; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("<title>NovoSecure</title>")
+        );
+    }
+
+    #[tokio::test]
+    async fn kiosk_route_serves_the_tablet_dashboard() {
+        let response = app(None)
+            .oneshot(
+                Request::builder()
+                    .uri("/kiosk")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("Dieses Tablet verbinden")
         );
     }
 
@@ -1931,10 +3595,84 @@ mod tests {
     }
 
     #[test]
+    fn admin_user_input_is_constrained_to_supported_roles_and_emails() {
+        assert!(valid_admin_role("administrator"));
+        assert!(valid_admin_role("operator"));
+        assert!(valid_admin_role("viewer"));
+        assert!(!valid_admin_role("owner"));
+        assert!(valid_admin_email("person@example.org"));
+        assert!(!valid_admin_email("person@localhost"));
+        assert!(!valid_admin_email("person example@example.org"));
+    }
+
+    #[test]
+    fn home_assistant_url_and_entity_validation_reject_unsafe_values() {
+        assert!(parse_home_assistant_url("https://ha.example.org").is_ok());
+        assert!(parse_home_assistant_url("http://localhost:8123").is_ok());
+        assert!(parse_home_assistant_url("http://192.168.1.20:8123").is_err());
+        assert!(parse_home_assistant_url("http://public.example.org").is_err());
+        assert!(parse_home_assistant_url("https://user:pass@ha.example.org").is_err());
+        assert_eq!(
+            home_assistant_entity_parts("camera.front_door"),
+            Some(("camera", "front_door"))
+        );
+        assert!(home_assistant_entity_parts("camera.front/../../other").is_none());
+    }
+
+    #[test]
     fn login_rate_limit_key_does_not_store_email() {
         let email = "owner@example.com";
         assert_ne!(digest_value(email), email);
         assert_eq!(digest_value(email), digest_value(email));
         assert_ne!(digest_value(email), digest_value("other@example.com"));
+    }
+
+    #[test]
+    fn kiosk_configuration_rejects_invalid_widgets_and_duplicate_devices() {
+        let valid = KioskConfigInput {
+            name: "Tablet Eingangsbereich".to_string(),
+            location: Some("Eingang".to_string()),
+            widgets: vec!["security".to_string(), "devices".to_string()],
+            device_ids: vec![Uuid::nil()],
+            controls_enabled: false,
+        };
+        assert!(valid_kiosk_config(&valid));
+
+        let mut invalid_widget = KioskConfigInput {
+            name: "Tablet".to_string(),
+            location: None,
+            widgets: vec!["fake".to_string()],
+            device_ids: Vec::new(),
+            controls_enabled: false,
+        };
+        assert!(!valid_kiosk_config(&invalid_widget));
+
+        invalid_widget.widgets = vec!["devices".to_string(), "devices".to_string()];
+        assert!(!valid_kiosk_config(&invalid_widget));
+
+        invalid_widget.widgets = vec!["devices".to_string()];
+        invalid_widget.device_ids = vec![Uuid::nil(), Uuid::nil()];
+        assert!(!valid_kiosk_config(&invalid_widget));
+    }
+
+    #[test]
+    fn kiosk_auth_does_not_accept_the_owner_session_cookie() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_static(
+                "novosecure_session=00000000-0000-0000-0000-000000000000",
+            ),
+        );
+        assert_eq!(kiosk_bearer_token(&headers), Err(StatusCode::UNAUTHORIZED));
+
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer kiosk-scoped-token"),
+        );
+        assert_eq!(
+            kiosk_bearer_token(&headers),
+            Ok("kiosk-scoped-token".to_string())
+        );
     }
 }

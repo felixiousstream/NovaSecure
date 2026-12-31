@@ -6,17 +6,44 @@
   <title>NovoSecure</title>
   <style>
     :root {
-      color-scheme: dark;
       font: 16px/1.5 system-ui, sans-serif;
       color: #eef2f7;
+      color-scheme: dark;
+      --text: #eef2f7;
       --panel: #1a222d;
       --muted: #a4afbd;
       --accent: #70d6b1;
+      --card-background: rgba(22, 28, 37, .64);
+      --border: rgba(220, 226, 234, .17);
+      --control-background: #222c38;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --text: #1a2430;
+      --panel: #edf1f5;
+      --muted: #5c6978;
+      --accent: #147d63;
+      --card-background: rgba(255, 255, 255, .74);
+      --border: rgba(33, 47, 62, .14);
+      --control-background: #f7f9fb;
+    }
+    :root[data-theme="system"] { color-scheme: light dark; }
+    @media (prefers-color-scheme: light) {
+      :root[data-theme="system"] {
+        --text: #1a2430;
+        --panel: #edf1f5;
+        --muted: #5c6978;
+        --accent: #147d63;
+        --card-background: rgba(255, 255, 255, .74);
+        --border: rgba(33, 47, 62, .14);
+        --control-background: #f7f9fb;
+      }
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
+      isolation: isolate;
       background-color: #10151c;
       background-image:
         linear-gradient(115deg, rgba(10, 14, 20, .84), rgba(15, 19, 26, .72)),
@@ -24,40 +51,130 @@
       background-position: center;
       background-size: cover;
       background-attachment: fixed;
+      color: var(--text);
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at 12% 8%, rgba(112, 214, 177, .12), transparent 38%),
+        radial-gradient(ellipse at 90% 82%, rgba(91, 147, 226, .12), transparent 40%);
+    }
+    :root[data-theme="light"] body {
+      background-color: #edf1f5;
+      background-image: linear-gradient(115deg, rgba(238, 243, 247, .92), rgba(232, 238, 244, .86)), url("/assets/dashboard-background.png");
+    }
+    @media (prefers-color-scheme: light) {
+      :root[data-theme="system"] body {
+        background-color: #edf1f5;
+        background-image: linear-gradient(115deg, rgba(238, 243, 247, .92), rgba(232, 238, 244, .86)), url("/assets/dashboard-background.png");
+      }
     }
     header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 1rem 5vw; border-bottom: 1px solid rgba(220, 226, 234, .14);
-      background: rgba(15, 19, 26, .58);
-      backdrop-filter: blur(12px);
+      position: sticky; top: 0; z-index: 5;
+      display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 1.5rem;
+      padding: .8rem max(4vw, calc((100vw - 1200px) / 2));
+      border-bottom: 1px solid rgba(220, 226, 234, .14);
+      background: rgba(15, 19, 26, .66);
+      backdrop-filter: blur(24px) saturate(145%);
+      -webkit-backdrop-filter: blur(24px) saturate(145%);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, .12);
     }
-    header strong { font-size: 1.15rem; letter-spacing: .03em; }
-    main { width: min(1050px, 92vw); margin: 2rem auto; }
-    h1 { margin-bottom: .2rem; }
+    :root[data-theme="light"] header {
+      background: rgba(250, 252, 254, .72);
+      border-color: var(--border);
+    }
+    @media (prefers-color-scheme: light) {
+      :root[data-theme="system"] header { background: rgba(250, 252, 254, .72); border-color: var(--border); }
+    }
+    .brand { display: flex; align-items: center; gap: .7rem; color: inherit; text-decoration: none; }
+    .brand-mark {
+      display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: .7rem;
+      color: #08130f; background: var(--accent); font-size: .82rem; font-weight: 900;
+      letter-spacing: -.05em;
+    }
+    .brand strong { font-size: 1.1rem; letter-spacing: .02em; }
+    .top-nav { display: none; align-items: center; justify-content: center; gap: .35rem; }
+    .top-nav a {
+      padding: .55rem .85rem; border-radius: .7rem; color: var(--muted);
+      text-decoration: none; font-size: .92rem; font-weight: 600; transition: .18s ease;
+    }
+    .top-nav a:hover, .top-nav a:focus-visible, .top-nav a[aria-current="page"] {
+      color: var(--text); background: rgba(220,226,234,.1); outline: none;
+    }
+    .top-nav a[aria-current="page"] { box-shadow: inset 0 -2px var(--accent); }
+    .header-context { color: var(--muted); font-size: .88rem; text-align: right; }
+    main { width: min(1200px, 92vw); margin: 2rem auto 4rem; }
+    h1 { margin: 0 0 .25rem; font-size: clamp(1.7rem, 3vw, 2.3rem); letter-spacing: -.035em; }
+    h2 { margin-top: 0; letter-spacing: -.02em; }
     .muted { color: var(--muted); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
     .device-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .75rem; }
-    .device-tile { padding: .9rem; border-radius: .75rem; background: rgba(255,255,255,.055); }
+    .device-tile { padding: 1rem; border: 1px solid var(--border); border-radius: .85rem; background: rgba(255,255,255,.035); }
     .device-tile strong, .device-tile span { display: block; }
-    .control-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .55rem 0; border-bottom: 1px solid rgba(220,226,234,.1); }
+    .control-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .7rem 0; border-bottom: 1px solid var(--border); }
     .control-row:last-child { border-bottom: 0; }
     .control-form { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid rgba(220,226,234,.14); }
-    .control-form select { display: block; width: 100%; margin: .25rem 0 .85rem; padding: .7rem .85rem; border-radius: .65rem; border: 1px solid #394655; color: inherit; background: #222c38; font: inherit; }
+    .control-form select { display: block; width: 100%; margin: .25rem 0 .85rem; }
     .card {
       padding: 1.2rem;
-      border: 1px solid rgba(220, 226, 234, .17);
+      border: 1px solid var(--border);
       border-radius: 1rem;
-      background: rgba(22, 28, 37, .82);
-      box-shadow: 0 16px 40px rgba(0, 0, 0, .2);
-      backdrop-filter: blur(16px);
+      background: var(--card-background);
+      box-shadow: inset 0 1px rgba(255, 255, 255, .08), 0 18px 48px rgba(0, 0, 0, .22);
+      backdrop-filter: blur(24px) saturate(135%);
+      -webkit-backdrop-filter: blur(24px) saturate(135%);
     }
+    .page-view { display: none; animation: page-in .18s ease-out; }
+    .page-view.active { display: block; }
+    @keyframes page-in { from { opacity: .7; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    .page-title { margin-bottom: 1.3rem; }
+    .page-title p { margin: .25rem 0 0; }
+    .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .8rem 1rem; }
+    .field-grid label { display: block; }
+    .check-option { display: flex !important; align-items: center; gap: .65rem; min-height: 2.7rem; margin: .45rem 0; cursor: pointer; }
+    .check-option input { display: inline-block; width: 1.2rem; min-height: 1.2rem; padding: 0; margin: 0; accent-color: var(--accent); }
+    .device-options { max-height: 14rem; overflow: auto; padding: .3rem .6rem; border: 1px solid var(--border); border-radius: .75rem; }
+    fieldset { margin: .8rem 0; border: 1px solid var(--border); border-radius: .75rem; }
+    legend { color: var(--muted); padding: 0 .35rem; }
+    .kiosk-list { display: grid; gap: .8rem; }
+    .kiosk-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+    .admin-list { display: grid; gap: .75rem; }
+    .admin-user { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(120px, .7fr)) auto; gap: .7rem; align-items: end; }
+    .admin-user input, .admin-user select { margin: .25rem 0 0; }
+    .camera-snapshot { display: block; width: 100%; max-height: 28rem; object-fit: contain; margin-top: .8rem; border-radius: .7rem; background: #080b0f; }
+    .integration-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+    .pairing-code { display: block; overflow-wrap: anywhere; margin: .7rem 0; padding: .8rem; border-radius: .6rem; background: var(--control-background); font-family: ui-monospace, monospace; }
+    .button-link {
+      display: inline-flex; align-items: center; justify-content: center; min-height: 2.7rem;
+      padding: .65rem .9rem; border: 1px solid var(--border); border-radius: .7rem;
+      color: var(--text); background: var(--control-background); font-weight: 650;
+      text-decoration: none; transition: border-color .18s ease, transform .18s ease;
+    }
+    .button-link:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .device-toolbar { display: flex; gap: .75rem; align-items: center; margin-bottom: 1rem; }
+    .device-toolbar input { max-width: 24rem; margin: 0; }
+    .device-tile { transition: border-color .18s ease, transform .18s ease; }
+    .device-tile:hover { border-color: rgba(112, 214, 177, .4); transform: translateY(-1px); }
+    .status-value { display: block; margin-top: .5rem; font-size: 1.1rem; font-weight: 700; }
+    .empty-state { padding: 1.2rem; border: 1px dashed var(--border); border-radius: .8rem; color: var(--muted); text-align: center; }
+    .dashboard-intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.4rem; }
+    .card h2 { margin-bottom: .35rem; }
     .modes, .actions { display: flex; flex-wrap: wrap; gap: .6rem; }
     button, input {
-      padding: .7rem .85rem; border-radius: .65rem; border: 1px solid #394655;
-      font: inherit; color: inherit; background: #222c38;
+      padding: .7rem .85rem; border-radius: .65rem; border: 1px solid var(--border);
+      font: inherit; color: var(--text); background: var(--control-background);
     }
+    select { padding: .7rem .85rem; border: 1px solid var(--border); border-radius: .65rem; color: var(--text); background: var(--control-background); font: inherit; }
     button { cursor: pointer; }
     button:hover { border-color: var(--accent); }
+    button:disabled { cursor: not-allowed; opacity: .58; }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
     button.primary { color: #08130f; border-color: var(--accent); background: var(--accent); font-weight: 700; }
     input { display: block; width: 100%; margin: .25rem 0 .85rem; }
     label { color: var(--muted); font-size: .9rem; }
@@ -68,15 +185,42 @@
     #login, #setup, #dashboard { display: none; }
     #feedback { min-height: 1.5rem; color: #ffb7bd; }
     .small { font-size: .9rem; }
+    @media (min-width: 760px) {
+      .top-nav { display: flex; }
+    }
+    @media (max-width: 759px) {
+      header { grid-template-columns: 1fr auto; gap: .5rem; }
+      .top-nav { grid-column: 1 / -1; justify-content: flex-start; overflow-x: auto; margin: 0 -.3rem; }
+      .top-nav a { flex: 0 0 auto; padding: .5rem .7rem; }
+      .header-context { font-size: .8rem; }
+      .dashboard-intro { align-items: flex-start; flex-direction: column; }
+    }
     @media (max-width: 520px) {
       body { background-attachment: scroll; }
-      header { padding-inline: 4vw; }
-      main { margin-top: 1.2rem; }
+      header { padding: .7rem 4vw; }
+      main { width: 92vw; margin-top: 1.2rem; }
+      .card { padding: 1rem; }
+      .admin-user { grid-template-columns: 1fr 1fr; }
+      .admin-user .admin-user-heading { grid-column: 1 / -1; }
     }
   </style>
 </head>
 <body>
-  <header><strong>NovoSecure</strong><span class="muted">Lokales Zuhause, im Blick</span></header>
+  <header>
+    <a class="brand" href="/" aria-label="NovoSecure Übersicht">
+      <span class="brand-mark" aria-hidden="true">NS</span><strong>NovoSecure</strong>
+    </a>
+    <nav id="dashboard-nav" class="top-nav" aria-label="Hauptnavigation">
+      <a href="#overview" aria-current="page">Übersicht</a>
+      <a href="#devices">Geräte</a>
+      <a href="#security">Sicherheit</a>
+      <a href="#integrations">Integrationen</a>
+      <a href="#kiosks">Tablets</a>
+      <a href="#settings">Einstellungen</a>
+      <a id="admin-nav-link" href="#admin" hidden>Administration</a>
+    </nav>
+    <span class="header-context">Lokales Zuhause, im Blick</span>
+  </header>
   <main>
     <div id="feedback" role="status" aria-live="polite"></div>
     <section id="setup" class="card">
@@ -105,65 +249,264 @@
     </section>
 
     <section id="dashboard">
-      <h1>Guten Tag</h1>
-      <p class="muted">Dein Zuhause auf einen Blick.</p>
-      <div id="events" aria-live="assertive"></div>
-      <div class="grid">
-        <article class="card">
-          <h2>Sicherheitsmodus</h2>
-          <p id="mode-label" class="muted">Lade Status …</p>
-          <div class="modes">
-            <button data-mode="home_disarmed">Zuhause · kein Alarm</button>
-            <button data-mode="home_armed">Zuhause · Alarm</button>
-            <button data-mode="away_armed">Außer Haus</button>
+      <section id="page-overview" class="page-view">
+        <div class="dashboard-intro page-title">
+          <div>
+            <h1>Guten Tag</h1>
+            <p class="muted">Dein Zuhause auf einen Blick.</p>
           </div>
-        </article>
-        <article class="card">
-          <h2>Monitore</h2>
-          <div id="monitors" class="muted">Lade …</div>
-          <div id="monitor-controls"></div>
-          <form id="control-form" class="control-form">
-            <label for="control-name">Virtuellen Status hinzufügen (keine Gerätesteuerung)</label>
-            <input id="control-name" placeholder="z. B. Flurlicht" required>
-            <label for="control-kind">Gerätetyp</label>
-            <select id="control-kind">
-              <option value="light">Licht</option>
-              <option value="switch">Steckdose / Schalter</option>
-              <option value="alarm">Alarm</option>
-              <option value="other">Sonstiges</option>
-            </select>
-            <button type="submit">Hinzufügen</button>
-          </form>
-        </article>
-        <article class="card">
-          <h2>System</h2>
-          <div id="system-status" class="muted">Lade Status …</div>
-        </article>
-      </div>
-      <article class="card" style="margin-top:1rem">
-        <h2>Geräte</h2>
-        <p class="muted small">Hier siehst du die registrierten Geräte. Schalter im Monitor speichern ihren gewünschten Zustand; die Ansteuerung echter Geräte benötigt jeweils einen passenden Adapter.</p>
-        <div id="devices" class="device-grid"></div>
-        <div class="grid" style="margin-top:1rem">
-          <form id="device-form" class="device-tile">
-            <h3>Gerät manuell hinzufügen</h3>
-            <label for="device-name">Anzeigename</label><input id="device-name" required>
-            <label for="device-manufacturer">Hersteller</label><input id="device-manufacturer" placeholder="z. B. Reolink" required>
-            <label for="device-model">Modell</label><input id="device-model" required>
-            <label for="device-firmware">Firmware (optional)</label><input id="device-firmware">
-            <button type="submit">Gerät speichern</button>
-          </form>
-          <form id="tapo-form" class="device-tile">
-            <h3>Tapo im lokalen Netz suchen</h3>
-            <p class="muted small">Sucht lokal erreichbare Tapo-Geräte. Zugangsdaten werden verschlüsselt gespeichert; NOVOSECURE_SECRETS_KEY muss serverseitig gesetzt sein. Dies ist keine Cloud-Kontosynchronisierung.</p>
-            <label for="tapo-email">Tapo-Konto E-Mail</label><input id="tapo-email" type="email" autocomplete="username" required>
-            <label for="tapo-password">Tapo-Konto Passwort</label><input id="tapo-password" type="password" autocomplete="off" required>
-            <label for="tapo-target">Netzwerk-Broadcast oder Geräte-IP</label><input id="tapo-target" placeholder="z. B. 192.168.1.255" required>
-            <button type="submit">Suche starten</button>
-          </form>
         </div>
-      </article>
-      <p class="actions"><button id="logout">Abmelden</button></p>
+        <div class="grid">
+          <article class="card">
+            <h2>Sicherheitsstatus</h2>
+            <span id="mode-summary" class="status-value">Lade …</span>
+            <p class="muted small">Der Status stammt aus NovoSecure. Er ist nicht mit einem realen Sensoralarm verbunden.</p>
+            <a class="button-link" href="#security">Sicherheitsbereich öffnen</a>
+          </article>
+          <article class="card">
+            <h2>Geräte</h2>
+            <span id="device-summary" class="status-value">Lade …</span>
+            <p class="muted small">Registrierte Geräte mit den tatsächlich gespeicherten Fähigkeiten.</p>
+            <a class="button-link" href="#devices">Geräte ansehen</a>
+          </article>
+          <article class="card">
+            <h2>System</h2>
+            <div id="system-status" class="muted">Lade Status …</div>
+            <p class="muted small">System- und Datenbankstatus.</p>
+          </article>
+        </div>
+        <div class="actions" style="margin-top:1rem">
+          <a class="button-link" href="#integrations">Integration verbinden</a>
+          <a class="button-link" href="#settings">Einstellungen</a>
+        </div>
+      </section>
+
+      <section id="page-devices" class="page-view">
+        <div class="page-title">
+          <h1>Geräte</h1>
+          <p class="muted">Suche und verwalte die registrierten Geräte. Home-Assistant-Zustände werden alle fünf Minuten abgefragt; das ist keine Echtzeitverbindung.</p>
+        </div>
+        <article class="card">
+          <div class="device-toolbar">
+            <input id="device-search" type="search" placeholder="Geräte suchen" aria-label="Geräte suchen">
+          </div>
+          <div id="device-list" class="device-grid"></div>
+          <p id="device-search-empty" class="empty-state" hidden>Keine Geräte für diese Suche gefunden.</p>
+        </article>
+        <article class="card">
+          <h2>Gerät manuell hinzufügen</h2>
+          <p class="muted small">Manuell angelegte Geräte werden registriert; ohne passenden Adapter lassen sie sich nicht steuern.</p>
+          <form id="device-form" class="field-grid">
+            <div><label for="device-name">Anzeigename</label><input id="device-name" required></div>
+            <div><label for="device-manufacturer">Hersteller</label><input id="device-manufacturer" placeholder="z. B. Reolink" required></div>
+            <div><label for="device-model">Modell</label><input id="device-model" required></div>
+            <div><label for="device-firmware">Firmware (optional)</label><input id="device-firmware"></div>
+            <button class="primary" type="submit">Gerät speichern</button>
+          </form>
+        </article>
+      </section>
+
+      <section id="page-security" class="page-view">
+        <div class="page-title">
+          <h1>Sicherheit</h1>
+          <p class="muted">Sicherheitsmodus, Monitore und eingehende Ereignisse.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h2>Sicherheitsmodus</h2>
+            <p id="mode-label" class="status-value">Lade Status …</p>
+            <p class="muted small">Ein Moduswechsel benötigt die PIN eines Monitors.</p>
+            <div class="modes">
+              <button data-mode="home_disarmed">Unscharf</button>
+              <button data-mode="home_armed">Zuhause</button>
+              <button data-mode="away_armed">Abwesend</button>
+            </div>
+          </article>
+          <article class="card">
+            <h2>Monitore</h2>
+            <p id="monitor-summary" class="muted small"></p>
+            <div id="monitors" class="muted">Lade …</div>
+            <div id="monitor-controls"></div>
+            <form id="control-form" class="control-form">
+              <label for="control-name">Virtuellen Statuswert anlegen</label>
+              <p class="muted small">Dieser Wert ist nur NovoSecure-Anwendungszustand und steuert kein physisches Gerät.</p>
+              <input id="control-name" placeholder="z. B. Flurlicht" required>
+              <label for="control-kind">Gerätetyp</label>
+              <select id="control-kind">
+                <option value="light">Licht</option>
+                <option value="switch">Steckdose / Schalter</option>
+                <option value="alarm">Alarm</option>
+                <option value="other">Sonstiges</option>
+              </select>
+              <button type="submit">Statuswert hinzufügen</button>
+            </form>
+          </article>
+        </div>
+        <article class="card" style="margin-top:1rem">
+          <h2>Aktuelle Ereignisse</h2>
+          <div id="events" aria-live="assertive"></div>
+          <p id="events-empty" class="empty-state">Noch keine aktiven Ereignisse.</p>
+        </article>
+      </section>
+
+      <section id="page-integrations" class="page-view">
+        <div class="page-title">
+          <h1>Integrationen</h1>
+          <p class="muted">Verbinde lokale Geräteadapter und prüfe deren Status.</p>
+        </div>
+        <article class="card">
+          <form id="tapo-form" class="device-tile">
+            <h2>Tapo im lokalen Netzwerk</h2>
+            <p class="muted small">Sucht lokal erreichbare Tapo-Geräte. Zugangsdaten werden verschlüsselt gespeichert; NOVOSECURE_SECRETS_KEY muss serverseitig gesetzt sein. Dies ist keine Cloud-Kontosynchronisierung.</p>
+            <p class="muted small">Bei manchen Modellen oder Firmwareversionen muss in der Tapo-App unter <strong>Me → Third-Party Services → Third-Party Compatibility</strong> die Drittanbieterkompatibilität aktiviert werden. Sie ist standardmäßig ausgeschaltet; TP-Link garantiert die Funktion mit Drittanbieter-Apps nicht und weist auf mögliche Sicherheits- und Datenschutzrisiken hin. <a href="https://www.tp-link.com/us/support/faq/4416/" target="_blank" rel="noopener noreferrer">TP-Link-Hinweise</a></p>
+            <div class="field-grid">
+              <div><label for="tapo-email">Tapo-Konto E-Mail</label><input id="tapo-email" type="email" autocomplete="username" required></div>
+                <div><label for="tapo-password">Tapo-Konto Passwort (lokale Geräteanmeldung)</label><input id="tapo-password" type="password" autocomplete="off" required></div>
+              <div><label for="tapo-target">Lokaler Broadcast oder Geräte-IP</label><input id="tapo-target" placeholder="z. B. 192.168.1.255" required></div>
+              <button class="primary" type="submit">Lokale Suche starten</button>
+            </div>
+          </form>
+        </article>
+        <article class="card">
+          <h2>Home Assistant – Tapo: Cameras Control</h2>
+          <p class="muted">Verbinde eine Home-Assistant-Instanz, auf der „Tapo: Cameras Control“ bereits installiert und eingerichtet ist. NovoSecure importiert Kamera-, Licht-, Schalter- und Sensor-Entitäten; unterstützte Schalter und Lichter lassen sich hier steuern, Kameras zeigen ein geschütztes Einzelbild.</p>
+          <p class="muted small">Die Verbindung nutzt Home Assistant REST API und speichert das Zugriffstoken ausschließlich verschlüsselt auf dem Server. Token werden nicht an den Browser zurückgegeben. HTTPS ist erforderlich; HTTP ist nur für Loopback-Verbindungen auf demselben Host erlaubt.</p>
+          <p class="muted small">Die mitgelieferte Komponente benötigt Home Assistant 2026.9.0 oder neuer. Installiere den Inhalt von <code>custom_components/tapo_control</code> in deinem Home-Assistant-Konfigurationsordner, starte Home Assistant neu und füge „Tapo: Cameras Control“ dort hinzu. Aktiviere in der Tapo-App gegebenenfalls <strong>Me → Third-Party Compatibility</strong>. Keine WAN-Portweiterleitungen einrichten.</p>
+          <form id="ha-form">
+            <label for="ha-url">Home-Assistant-Adresse</label>
+            <input id="ha-url" type="url" placeholder="https://homeassistant.example.org" autocomplete="url" required>
+            <label for="ha-token">Home-Assistant Long-Lived Access Token</label>
+            <input id="ha-token" type="password" autocomplete="new-password" required>
+            <div class="integration-actions">
+              <button class="primary" type="submit">Verbindung testen und speichern</button>
+              <button id="ha-sync" type="button" disabled>Entitäten synchronisieren</button>
+              <button id="ha-disconnect" type="button" disabled>Trennen</button>
+            </div>
+          </form>
+          <p id="ha-integration-status" class="muted small" role="status">Nicht verbunden.</p>
+          <p class="small"><a href="https://github.com/JurajNyiri/HomeAssistant-Tapo-Control" target="_blank" rel="noopener noreferrer">Komponentenquelle und Dokumentation</a></p>
+        </article>
+      </section>
+
+      <section id="page-kiosks" class="page-view">
+        <div class="page-title">
+          <h1>Tablet-Dashboards</h1>
+          <p class="muted">Richte persönliche, eingeschränkte NovoSecure-Ansichten für Tablets und Wanddisplays ein.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h2 id="kiosk-form-title">Tablet-Dashboard anlegen</h2>
+            <p class="muted small">Jedes Tablet bekommt eine eigene Ansicht und Identität. Der Registrierungscode wird einmal angezeigt und läuft nach 10 Minuten ab.</p>
+            <form id="kiosk-form">
+              <input id="kiosk-id" type="hidden">
+              <label for="kiosk-name">Name</label>
+              <input id="kiosk-name" placeholder="z. B. iPad Eingangsbereich" maxlength="80" required>
+              <label for="kiosk-location">Raum / Standort</label>
+              <input id="kiosk-location" placeholder="Eingangsbereich" maxlength="80">
+              <fieldset>
+                <legend>Anzeigen</legend>
+                <label class="check-option"><input id="kiosk-widget-security" type="checkbox" checked> Sicherheitsstatus</label>
+                <label class="check-option"><input id="kiosk-widget-devices" type="checkbox" checked> Ausgewählte Geräte</label>
+                <label class="check-option"><input id="kiosk-widget-events" type="checkbox"> Aktuelle Ereignisse</label>
+              </fieldset>
+              <span class="muted small">Geräte auf diesem Tablet</span>
+              <div id="kiosk-device-options" class="device-options" role="group" aria-label="Geräte auswählen" aria-describedby="kiosk-device-help"></div>
+              <p id="kiosk-device-help" class="muted small">Nur hier ausgewählte Geräte werden dem Tablet angezeigt.</p>
+              <label class="check-option"><input id="kiosk-controls-enabled" type="checkbox"> Lokale Tapo-Steuerung für ausgewählte Geräte erlauben</label>
+              <p class="muted small">Steuerung ist optional und beschränkt auf ausgewählte, unterstützte Tapo-Steckdosen.</p>
+              <div class="actions">
+                <button class="primary" type="submit">Dashboard speichern</button>
+                <button id="kiosk-cancel-edit" type="button" hidden>Bearbeiten abbrechen</button>
+              </div>
+            </form>
+            <section id="kiosk-pairing-result" class="card" style="margin-top:1rem" hidden>
+              <h2>Tablet registrieren</h2>
+              <p class="muted small">Öffne auf dem Tablet <strong>/kiosk</strong> und gib diesen Code ein. Der Code funktioniert genau einmal und läuft nach 10 Minuten ab.</p>
+              <code id="kiosk-pairing-code" class="pairing-code"></code>
+              <div class="actions">
+                <button id="copy-kiosk-pairing-code" type="button">Code kopieren</button>
+                <a class="button-link" href="/kiosk" target="_blank" rel="noopener noreferrer">Tablet-Ansicht öffnen</a>
+              </div>
+            </section>
+          </article>
+          <article class="card">
+            <h2>Registrierte Tablets</h2>
+            <div id="kiosk-list" class="kiosk-list"><p class="muted">Tablets werden geladen …</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="page-settings" class="page-view">
+        <div class="page-title">
+          <h1>Einstellungen</h1>
+          <p class="muted">Darstellung und Sitzungssicherheit.</p>
+        </div>
+        <article class="card">
+          <h2>Darstellung</h2>
+          <label for="theme-choice">Farbschema</label>
+          <select id="theme-choice">
+            <option value="dark">Dunkel</option>
+            <option value="light">Hell</option>
+            <option value="system">Systemeinstellung</option>
+          </select>
+        </article>
+        <article class="card">
+          <h2>Systemstatus</h2>
+          <p id="settings-system-status" class="muted">Lade …</p>
+          <button id="logout" type="button">Abmelden</button>
+        </article>
+      </section>
+
+      <section id="page-admin" class="page-view">
+        <div class="page-title">
+          <h1>Administration</h1>
+          <p class="muted">Benutzer, Rollen und globale Sicherheitsoptionen verwalten.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h2>Benutzer hinzufügen</h2>
+            <form id="admin-user-form">
+              <label for="admin-user-name">Anzeigename</label>
+              <input id="admin-user-name" maxlength="80" autocomplete="name" required>
+              <label for="admin-user-email">E-Mail</label>
+              <input id="admin-user-email" type="email" autocomplete="username" required>
+              <label for="admin-user-password">Startpasswort (mindestens 8 Zeichen)</label>
+              <input id="admin-user-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+              <label for="admin-user-role">Rolle</label>
+              <select id="admin-user-role">
+                <option value="viewer">Betrachter</option>
+                <option value="operator">Bediener</option>
+                <option value="administrator">Administrator (nur Owner)</option>
+              </select>
+              <button class="primary" type="submit">Benutzer anlegen</button>
+            </form>
+          </article>
+          <article class="card">
+            <h2>Klingelanzeige</h2>
+            <p class="muted small">Wie lange ein Klingelereignis im NovoSecure-Dashboard sichtbar bleibt. Standard: 30 Sekunden.</p>
+            <form id="admin-settings-form">
+              <label for="doorbell-display-seconds">Anzeigedauer in Sekunden (5–300)</label>
+              <input id="doorbell-display-seconds" type="number" min="5" max="300" required>
+              <button class="primary" type="submit">Dauer speichern</button>
+            </form>
+          </article>
+          <article class="card">
+            <h2>Sitzungssicherheit</h2>
+            <form id="settings-form">
+              <label for="session-ttl-hours">Sitzungsdauer in Stunden (1–720)</label>
+              <input id="session-ttl-hours" type="number" min="1" max="720" required>
+              <button class="primary" type="submit">Sitzungsdauer speichern</button>
+            </form>
+            <p id="settings-access-note" class="muted small" hidden></p>
+          </article>
+        </div>
+        <article class="card" style="margin-top:1rem">
+          <h2>Benutzer und Berechtigungen</h2>
+          <p class="muted small">Rollen- oder Passwortänderungen beenden bestehende Sitzungen des betroffenen Benutzers. Owner-Konten können hier nicht bearbeitet oder deaktiviert werden.</p>
+          <div id="admin-user-list" class="admin-list"><p class="muted">Benutzer werden geladen …</p></div>
+        </article>
+        <p id="admin-access-note" class="muted small" hidden></p>
+      </section>
     </section>
   </main>
   <script>
@@ -174,12 +517,23 @@
       away_armed: "Außer Haus · Alarm aktiviert"
     };
     const seen = new Set();
+    const dashboardPages = new Set(["overview", "devices", "security", "integrations", "kiosks", "settings", "admin"]);
     let activeMonitorId = null;
     let activeMonitors = [];
     let audioContext = null;
     let alarmTimer = null;
     let eventPoller = null;
+    let kioskListPoller = null;
+    let deviceListPoller = null;
     let alarmGeneration = 0;
+    const storedTheme = localStorage.getItem("novosecure-theme");
+    const savedTheme = ["dark", "light", "system"].includes(storedTheme) ? storedTheme : "dark";
+    document.documentElement.dataset.theme = savedTheme;
+    $("theme-choice").value = savedTheme;
+    $("theme-choice").onchange = () => {
+      document.documentElement.dataset.theme = $("theme-choice").value;
+      localStorage.setItem("novosecure-theme", $("theme-choice").value);
+    };
 
     async function api(path, options = {}) {
       const csrfToken = sessionStorage.getItem("csrf_token");
@@ -187,6 +541,7 @@
       if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
       const response = await fetch(path, {
         credentials: "same-origin",
+        cache: "no-store",
         ...options,
         headers
       });
@@ -198,6 +553,15 @@
     }
     function show(section) {
       for (const id of ["setup", "login", "dashboard"]) $(id).style.display = id === section ? "block" : "none";
+      $("dashboard-nav").style.display = section === "dashboard" ? "flex" : "none";
+      if (section === "dashboard") {
+        updateNavigation();
+      } else {
+        clearInterval(kioskListPoller);
+        kioskListPoller = null;
+        clearInterval(deviceListPoller);
+        deviceListPoller = null;
+      }
     }
     function feedback(message = "") { $("feedback").textContent = message; }
     function ensureAudio() {
@@ -250,13 +614,18 @@
         const csrf = await api("/api/v1/auth/csrf");
         sessionStorage.setItem("csrf_token", csrf.csrf_token);
         const [mode, monitors, status] = await Promise.all([
-          api("/api/v1/security/mode"), api("/api/v1/monitors"), api("/api/v1/monitoring/status"), loadDevices()
+          api("/api/v1/security/mode"),
+          api("/api/v1/monitors"),
+          api("/api/v1/monitoring/status"),
+          loadDevices()
         ]);
         $("mode-label").textContent = modeNames[mode.mode];
+        $("mode-summary").textContent = modeNames[mode.mode];
         activeMonitors = monitors;
         activeMonitorId = monitors[0]?.id || null;
         const monitorList = $("monitors");
         monitorList.replaceChildren();
+        $("monitor-summary").textContent = `${monitors.length} ${monitors.length === 1 ? "Monitor" : "Monitore"}`;
         if (!monitors.length) {
           monitorList.textContent = "Noch kein Monitor eingerichtet";
         } else {
@@ -269,6 +638,26 @@
           await loadControls();
         }
         $("system-status").textContent = `${status.status} · ${status.devices} Geräte · ${status.active_sessions} Sitzungen`;
+        $("settings-system-status").textContent = `${status.status} · Datenbank ${status.database} · ${status.uptime_seconds} Sekunden Laufzeit`;
+        try {
+          const sessionSettings = await api("/api/v1/auth/session-settings");
+          $("session-ttl-hours").value = sessionSettings.session_ttl_hours;
+          $("settings-form").querySelectorAll("input, button").forEach((control) => { control.disabled = false; });
+          $("settings-access-note").hidden = true;
+        } catch (error) {
+          $("settings-form").querySelectorAll("input, button").forEach((control) => { control.disabled = true; });
+          $("settings-access-note").textContent = `Sitzungseinstellungen sind für dieses Konto nicht verfügbar: ${error.message}`;
+          $("settings-access-note").hidden = false;
+        }
+        try {
+          $("admin-nav-link").hidden = false;
+          await loadAdmin();
+        } catch {
+          $("admin-nav-link").hidden = true;
+        }
+        await loadHomeAssistantStatus().catch(() => {
+          $("ha-integration-status").textContent = "Integrationsstatus konnte nicht geladen werden.";
+        });
         pollEvents();
         clearInterval(eventPoller);
         eventPoller = setInterval(pollEvents, 1200);
@@ -278,60 +667,362 @@
     }
     async function loadDevices() {
       const devices = await api("/api/v1/devices");
-      const container = $("devices");
+      const container = $("device-list");
       container.replaceChildren();
+      $("device-search-empty").hidden = true;
+      $("device-summary").textContent = `${devices.length} ${devices.length === 1 ? "Gerät" : "Geräte"}`;
       if (!devices.length) {
-        container.textContent = "Noch keine Geräte hinzugefügt.";
+        const empty = document.createElement("p");
+        empty.className = "empty-state";
+        empty.textContent = "Noch keine Geräte hinzugefügt.";
+        container.append(empty);
         return;
       }
       const powerStates = await Promise.all(devices.map(async (device) => {
-        if (!device.capabilities.includes("switch.power")) return null;
+        const supportsPower = device.capabilities.includes("switch.power") || device.capabilities.includes("light.power");
+        if (!supportsPower) return null;
+        const path = device.integration === "home_assistant"
+          ? `/api/v1/integrations/home-assistant/devices/${device.id}/power`
+          : `/api/v1/integrations/tapo/devices/${device.id}/power`;
         try {
-          return await api(`/api/v1/integrations/tapo/devices/${device.id}/power`);
+          return await api(path);
         } catch {
           return null;
         }
       }));
       for (const [index, device] of devices.entries()) {
         const tile = document.createElement("div");
-        tile.className = "device-tile";
+        tile.className = "device-tile device-entry";
+        tile.dataset.searchText = `${device.name} ${device.manufacturer} ${device.model}`.toLowerCase();
         const name = document.createElement("strong");
         name.textContent = device.name;
         const details = document.createElement("span");
         details.className = "muted small";
         details.textContent = `${device.manufacturer} · ${device.model}`;
+        const capabilities = document.createElement("span");
+        capabilities.className = "muted small";
+        capabilities.textContent = device.capabilities.length
+          ? `Funktionen: ${device.capabilities.join(", ")}`
+          : "Keine Steuerungsfunktion registriert";
         const state = document.createElement("span");
         state.className = "muted small";
         const powerState = powerStates[index];
-        state.textContent = device.capabilities.includes("switch.power")
+        const supportsPower = device.capabilities.includes("switch.power") || device.capabilities.includes("light.power");
+        state.textContent = supportsPower
           ? powerState ? `${device.connection_status} · ${powerState.enabled ? "Ein" : "Aus"}`
             : `${device.connection_status} · Gerätezustand nicht erreichbar`
-          : device.connection_status;
-        tile.append(name, details, state);
-        if (device.capabilities.includes("switch.power")) {
+          : device.current_state ? `${device.connection_status} · ${device.current_state}` : device.connection_status;
+        tile.append(name, details, capabilities, state);
+        if (supportsPower) {
           const button = document.createElement("button");
           button.type = "button";
-          button.disabled = !powerState;
-          button.textContent = powerState
+          const deviceAvailable = Boolean(powerState) && device.connection_status === "connected";
+          button.disabled = !deviceAvailable;
+          button.textContent = deviceAvailable
             ? powerState.enabled ? "Ausschalten" : "Einschalten"
             : "Nicht erreichbar";
           button.onclick = async () => {
             try {
-              const result = await api(`/api/v1/integrations/tapo/devices/${device.id}/power`, {
+              const path = device.integration === "home_assistant"
+                ? `/api/v1/integrations/home-assistant/devices/${device.id}/power`
+                : `/api/v1/integrations/tapo/devices/${device.id}/power`;
+              const result = await api(path, {
                 method: "PUT",
                 body: JSON.stringify({ enabled: !powerState.enabled })
               });
               feedback(result.confirmed ? "" : `Gerät meldet weiterhin ${result.enabled ? "Ein" : "Aus"}.`);
               await loadDevices();
             } catch (error) {
-              feedback(`Tapo-Befehl nicht bestätigt: ${error.message}`);
+              feedback(`Gerätebefehl nicht bestätigt: ${error.message}`);
               await loadDevices();
             }
           };
           tile.append(button);
         }
+        if (device.integration === "home_assistant" && device.capabilities.includes("camera.snapshot")) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = device.connection_status === "connected" ? "Kamerabild laden" : "Kamera nicht erreichbar";
+          button.disabled = device.connection_status !== "connected";
+          const image = document.createElement("img");
+          image.className = "camera-snapshot";
+          image.alt = `Momentaufnahme von ${device.name}`;
+          image.hidden = true;
+          button.onclick = () => {
+            image.src = `/api/v1/integrations/home-assistant/devices/${device.id}/camera?refresh=${Date.now()}`;
+            image.hidden = false;
+          };
+          tile.append(button, image);
+        }
         container.append(tile);
       }
+      filterDevices();
+    }
+    function filterDevices() {
+      const query = $("device-search").value.trim().toLowerCase();
+      let visible = 0;
+      document.querySelectorAll(".device-entry").forEach((tile) => {
+        const matches = tile.dataset.searchText.includes(query);
+        tile.hidden = !matches;
+        if (matches) visible += 1;
+      });
+      $("device-search-empty").hidden = visible !== 0 || !query;
+    }
+    async function loadAdmin() {
+      const [users, settings, sessionSettings] = await Promise.all([
+        api("/api/v1/admin/users"),
+        api("/api/v1/admin/settings"),
+        api("/api/v1/auth/session-settings")
+      ]);
+      $("doorbell-display-seconds").value = settings.doorbell_display_seconds;
+      $("session-ttl-hours").value = sessionSettings.session_ttl_hours;
+      renderAdminUsers(users);
+      $("admin-access-note").hidden = true;
+    }
+    function renderAdminUsers(users) {
+      const list = $("admin-user-list");
+      list.replaceChildren();
+      if (!users.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-state";
+        empty.textContent = "Noch keine Benutzer vorhanden.";
+        list.append(empty);
+        return;
+      }
+      for (const user of users) {
+        const card = document.createElement("article");
+        card.className = "device-tile admin-user";
+        const heading = document.createElement("div");
+        heading.className = "admin-user-heading";
+        const name = document.createElement("strong");
+        name.textContent = user.display_name;
+        const email = document.createElement("span");
+        email.className = "muted small";
+        email.textContent = user.email;
+        heading.append(name, email);
+
+        const displayNameLabel = document.createElement("label");
+        displayNameLabel.textContent = "Anzeigename";
+        const displayName = document.createElement("input");
+        displayName.value = user.display_name;
+        displayName.maxLength = 80;
+        displayNameLabel.append(displayName);
+
+        const roleLabel = document.createElement("label");
+        roleLabel.textContent = "Rolle";
+        const role = document.createElement("select");
+        for (const [value, label] of [
+          ["administrator", "Administrator"],
+          ["operator", "Bediener"],
+          ["viewer", "Betrachter"],
+          ["owner", "Owner"]
+        ]) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          role.append(option);
+        }
+        role.value = user.role;
+        roleLabel.append(role);
+
+        const activeLabel = document.createElement("label");
+        activeLabel.className = "check-option";
+        const active = document.createElement("input");
+        active.type = "checkbox";
+        active.checked = user.active;
+        activeLabel.append(active, document.createTextNode("Aktiv"));
+
+        const passwordLabel = document.createElement("label");
+        passwordLabel.textContent = "Passwort zurücksetzen (optional)";
+        const password = document.createElement("input");
+        password.type = "password";
+        password.minLength = 8;
+        password.maxLength = 128;
+        password.autocomplete = "new-password";
+        password.placeholder = "Mindestens 8 Zeichen";
+        passwordLabel.append(password);
+
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = "Speichern";
+        const protectedOwner = user.role === "owner";
+        for (const control of [displayName, role, active, password, save]) control.disabled = protectedOwner;
+        save.onclick = async () => {
+          try {
+            await api(`/api/v1/admin/users/${user.id}`, {
+              method: "PUT",
+              body: JSON.stringify({
+                display_name: displayName.value.trim(),
+                role: role.value,
+                active: active.checked,
+                password: password.value || null
+              })
+            });
+            await loadAdmin();
+            feedback("Benutzerkonto aktualisiert; vorhandene Sitzungen wurden beendet.");
+          } catch (error) {
+            feedback(`Benutzerkonto konnte nicht aktualisiert werden: ${error.message}`);
+          }
+        };
+        card.append(heading, displayNameLabel, roleLabel, activeLabel, passwordLabel, save);
+        list.append(card);
+      }
+    }
+    async function loadHomeAssistantStatus() {
+      const status = await api("/api/v1/integrations/home-assistant");
+      $("ha-sync").disabled = !status.configured;
+      $("ha-disconnect").disabled = !status.configured;
+      $("ha-integration-status").textContent = status.configured
+        ? `Verbunden · ${status.status} · ${status.imported_entities} importierte Entitäten${status.last_synced_at ? ` · zuletzt synchronisiert ${new Date(status.last_synced_at).toLocaleString()}` : " · noch nicht synchronisiert"}`
+        : "Nicht verbunden.";
+      if (status.base_url) $("ha-url").value = status.base_url;
+    }
+    async function syncHomeAssistant() {
+      $("ha-sync").disabled = true;
+      try {
+        const result = await api("/api/v1/integrations/home-assistant/sync", { method: "POST" });
+        await Promise.all([loadDevices(), loadHomeAssistantStatus()]);
+        feedback(`${result.imported} Home-Assistant-Entitäten synchronisiert.`);
+      } catch (error) {
+        await loadHomeAssistantStatus().catch(() => {});
+        feedback(`Home-Assistant-Synchronisierung fehlgeschlagen: ${error.message}`);
+      } finally {
+        $("ha-sync").disabled = false;
+      }
+    }
+    let kioskDevices = [];
+    async function loadKiosks() {
+      const [kiosks, devices] = await Promise.all([
+        api("/api/v1/kiosks"),
+        api("/api/v1/devices")
+      ]);
+      kioskDevices = devices;
+      const options = $("kiosk-device-options");
+      const selectedIds = new Set(Array.from(options.querySelectorAll("input:checked"), (input) => input.value));
+      options.replaceChildren();
+      if (!devices.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted small";
+        empty.textContent = "Noch keine Geräte registriert.";
+        options.append(empty);
+      }
+      for (const device of devices.filter((entry) => entry.active)) {
+        const label = document.createElement("label");
+        label.className = "check-option";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = device.id;
+        checkbox.checked = selectedIds.has(device.id);
+        const text = document.createElement("span");
+        text.textContent = `${device.name} · ${device.manufacturer} ${device.model}`;
+        label.append(checkbox, text);
+        options.append(label);
+      }
+      renderKiosks(kiosks);
+    }
+    function renderKiosks(kiosks) {
+      const list = $("kiosk-list");
+      list.replaceChildren();
+      if (!kiosks.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "Noch keine Tablet-Dashboards angelegt.";
+        list.append(empty);
+        return;
+      }
+      for (const kiosk of kiosks) {
+        const card = document.createElement("article");
+        card.className = "device-tile";
+        const title = document.createElement("h3");
+        title.textContent = kiosk.name;
+        const location = document.createElement("p");
+        location.className = "muted small";
+        location.textContent = kiosk.location || "Kein Raum angegeben";
+        const lastSeen = kiosk.last_seen_at ? Date.parse(kiosk.last_seen_at) : NaN;
+        const online = kiosk.active && Number.isFinite(lastSeen) && Date.now() - lastSeen < 60000;
+        const status = document.createElement("p");
+        status.className = "small";
+        status.textContent = !kiosk.active ? "Zugriff widerrufen"
+          : online ? "Online"
+            : kiosk.last_seen_at ? "Offline"
+              : "Noch nicht registriert";
+        const description = document.createElement("p");
+        description.className = "muted small";
+        const widgetNames = { security: "Sicherheit", devices: "Geräte", events: "Ereignisse" };
+        const selectedNames = kiosk.widgets.map((widget) => widgetNames[widget] || widget);
+        const selectedDeviceNames = kiosk.device_ids
+          .map((id) => kioskDevices.find((device) => device.id === id)?.name)
+          .filter(Boolean);
+        description.textContent = `Ansicht: ${selectedNames.join(", ") || "Keine"} · Geräte: ${selectedDeviceNames.join(", ") || "Keine"}`;
+        card.append(title, location, status, description);
+        const actions = document.createElement("div");
+        actions.className = "kiosk-actions";
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.textContent = "Dashboard bearbeiten";
+        edit.onclick = () => editKiosk(kiosk);
+        const pairing = document.createElement("button");
+        pairing.type = "button";
+        pairing.textContent = "Neuen Registrierungscode";
+        pairing.disabled = !kiosk.active;
+        pairing.onclick = async () => {
+          if (!confirm(`Einen neuen Code für „${kiosk.name}“ erstellen? Das bisher verbundene Tablet wird dabei getrennt.`)) return;
+          try {
+            const result = await api(`/api/v1/kiosks/${kiosk.id}/pairing-code`, { method: "POST" });
+            displayKioskPairingCode(result.pairing_code);
+            feedback("Neuer Code erstellt. Das vorherige Tablet muss erneut gekoppelt werden.");
+            await loadKiosks();
+          } catch (error) {
+            feedback(`Registrierungscode konnte nicht erstellt werden: ${error.message}`);
+          }
+        };
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Zugriff widerrufen und löschen";
+        remove.onclick = async () => {
+          if (!confirm(`Zugriff für „${kiosk.name}“ widerrufen und Dashboard löschen?`)) return;
+          try {
+            await api(`/api/v1/kiosks/${kiosk.id}`, { method: "DELETE" });
+            await loadKiosks();
+            feedback("Tablet-Dashboard entfernt und Zugriff widerrufen.");
+          } catch (error) {
+            feedback(`Kiosk konnte nicht entfernt werden: ${error.message}`);
+          }
+        };
+        actions.append(edit, pairing, remove);
+        card.append(actions);
+        list.append(card);
+      }
+    }
+    function displayKioskPairingCode(code) {
+      $("kiosk-pairing-code").textContent = code;
+      $("kiosk-pairing-result").hidden = false;
+      $("kiosk-pairing-result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    function editKiosk(kiosk) {
+      $("kiosk-id").value = kiosk.id;
+      $("kiosk-name").value = kiosk.name;
+      $("kiosk-location").value = kiosk.location || "";
+      $("kiosk-widget-security").checked = kiosk.widgets.includes("security");
+      $("kiosk-widget-devices").checked = kiosk.widgets.includes("devices");
+      $("kiosk-widget-events").checked = kiosk.widgets.includes("events");
+      $("kiosk-device-options").querySelectorAll("input[type=checkbox]").forEach((checkbox) => {
+        checkbox.checked = kiosk.device_ids.includes(checkbox.value);
+      });
+      $("kiosk-controls-enabled").checked = kiosk.controls_enabled;
+      $("kiosk-form-title").textContent = `Dashboard bearbeiten · ${kiosk.name}`;
+      $("kiosk-cancel-edit").hidden = false;
+      $("kiosk-pairing-result").hidden = true;
+      $("kiosk-form").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    function resetKioskForm() {
+      $("kiosk-form").reset();
+      $("kiosk-id").value = "";
+      $("kiosk-widget-security").checked = true;
+      $("kiosk-widget-devices").checked = true;
+      $("kiosk-widget-events").checked = false;
+      $("kiosk-form-title").textContent = "Tablet-Dashboard anlegen";
+      $("kiosk-cancel-edit").hidden = true;
     }
     async function loadControls() {
       const container = $("monitor-controls");
@@ -405,6 +1096,7 @@
       } catch (error) {
         $("system-status").textContent = `Ereignisstatus nicht erreichbar: ${error.message}`;
       }
+      $("events-empty").hidden = $("events").childElementCount > 0;
     }
     $("setup-form").onsubmit = async (event) => {
       event.preventDefault();
@@ -489,15 +1181,146 @@
         feedback("Gerät konnte nicht registriert werden. Bitte Eingaben und Datenbank prüfen.");
       }
     };
+    $("device-search").addEventListener("input", filterDevices);
+    $("settings-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const sessionTtlHours = Number($("session-ttl-hours").value);
+      try {
+        const result = await api("/api/v1/auth/session-settings", {
+          method: "PUT",
+          body: JSON.stringify({ session_ttl_hours: sessionTtlHours })
+        });
+        $("session-ttl-hours").value = result.session_ttl_hours;
+        feedback("Sitzungsdauer gespeichert.");
+      } catch (error) {
+        feedback(`Sitzungsdauer konnte nicht gespeichert werden: ${error.message}`);
+      }
+    };
+    $("admin-user-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const password = $("admin-user-password");
+      try {
+        await api("/api/v1/admin/users", {
+          method: "POST",
+          body: JSON.stringify({
+            display_name: $("admin-user-name").value.trim(),
+            email: $("admin-user-email").value.trim(),
+            password: password.value,
+            role: $("admin-user-role").value
+          })
+        });
+        event.target.reset();
+        await loadAdmin();
+        feedback("Benutzerkonto angelegt.");
+      } catch (error) {
+        feedback(`Benutzerkonto konnte nicht angelegt werden: ${error.message}`);
+      } finally {
+        password.value = "";
+      }
+    };
+    $("admin-settings-form").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const result = await api("/api/v1/admin/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            doorbell_display_seconds: Number($("doorbell-display-seconds").value)
+          })
+        });
+        $("doorbell-display-seconds").value = result.doorbell_display_seconds;
+        feedback("Klingel-Anzeigedauer gespeichert.");
+      } catch (error) {
+        feedback(`Klingel-Anzeigedauer konnte nicht gespeichert werden: ${error.message}`);
+      }
+    };
+    $("ha-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const tokenInput = $("ha-token");
+      $("ha-integration-status").textContent = "Verbindung wird getestet …";
+      try {
+        await api("/api/v1/integrations/home-assistant", {
+          method: "PUT",
+          body: JSON.stringify({
+            base_url: $("ha-url").value.trim(),
+            access_token: tokenInput.value
+          })
+        });
+        tokenInput.value = "";
+        await loadHomeAssistantStatus();
+        await syncHomeAssistant();
+      } catch (error) {
+        tokenInput.value = "";
+        $("ha-integration-status").textContent = `Verbindung fehlgeschlagen: ${error.message}`;
+        feedback("Home Assistant konnte nicht verbunden werden. Adresse und Token prüfen.");
+      }
+    };
+    $("ha-sync").onclick = syncHomeAssistant;
+    $("ha-disconnect").onclick = async () => {
+      if (!confirm("Home Assistant wirklich trennen? Importierte Entitäten bleiben erhalten und werden als getrennt markiert.")) return;
+      try {
+        await api("/api/v1/integrations/home-assistant", { method: "DELETE" });
+        await Promise.all([loadHomeAssistantStatus(), loadDevices()]);
+        feedback("Home Assistant wurde getrennt.");
+      } catch (error) {
+        feedback(`Verbindung konnte nicht getrennt werden: ${error.message}`);
+      }
+    };
+    $("kiosk-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const id = $("kiosk-id").value;
+      const widgets = [
+        $("kiosk-widget-security").checked ? "security" : null,
+        $("kiosk-widget-devices").checked ? "devices" : null,
+        $("kiosk-widget-events").checked ? "events" : null
+      ].filter(Boolean);
+      if (!widgets.length) {
+        feedback("Wähle mindestens einen Bereich für das Tablet-Dashboard aus.");
+        return;
+      }
+      const payload = {
+        name: $("kiosk-name").value.trim(),
+        location: $("kiosk-location").value.trim() || null,
+        widgets,
+        device_ids: Array.from(
+          $("kiosk-device-options").querySelectorAll("input:checked"),
+          (checkbox) => checkbox.value
+        ),
+        controls_enabled: $("kiosk-controls-enabled").checked
+      };
+      $("kiosk-pairing-result").hidden = true;
+      try {
+        const result = await api(id ? `/api/v1/kiosks/${id}` : "/api/v1/kiosks", {
+          method: id ? "PUT" : "POST",
+          body: JSON.stringify(payload)
+        });
+        if (result.pairing_code) displayKioskPairingCode(result.pairing_code);
+        resetKioskForm();
+        await loadKiosks();
+        feedback(id ? "Tablet-Dashboard aktualisiert." : "Tablet-Dashboard angelegt.");
+      } catch (error) {
+        feedback(`Tablet-Dashboard konnte nicht gespeichert werden: ${error.message}`);
+      }
+    };
+    $("kiosk-cancel-edit").onclick = resetKioskForm;
+    $("copy-kiosk-pairing-code").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($("kiosk-pairing-code").textContent);
+        feedback("Registrierungscode kopiert.");
+      } catch (error) {
+        feedback(`Code konnte nicht automatisch kopiert werden. Bitte den angezeigten Code markieren: ${error.message}`);
+      }
+    };
     $("tapo-form").onsubmit = async (event) => {
       event.preventDefault();
       const email = $("tapo-email").value.trim();
       const passwordInput = $("tapo-password");
+      let credentialsSaved = false;
       try {
         await api("/api/v1/integrations/tapo/accounts", {
           method: "POST",
           body: JSON.stringify({ email, password: passwordInput.value })
         });
+        credentialsSaved = true;
         const result = await api("/api/v1/integrations/tapo/sync", {
           method: "POST",
           body: JSON.stringify({
@@ -509,9 +1332,11 @@
         passwordInput.value = "";
         await loadDevices();
         feedback(`Tapo-Suche abgeschlossen: ${result.discovered} kompatible Geräte gefunden.`);
-      } catch {
+      } catch (error) {
         passwordInput.value = "";
-        feedback("Tapo-Suche fehlgeschlagen. Prüfe Konto, Netzwerkziel und Gerätekompatibilität.");
+        feedback(credentialsSaved
+          ? `Zugangsdaten wurden gespeichert, die lokale Suche ist aber fehlgeschlagen: ${error.message}`
+          : `Tapo-Zugangsdaten konnten nicht gespeichert werden: ${error.message}`);
       }
     };
     document.querySelectorAll("[data-mode]").forEach((button) => {
@@ -525,6 +1350,7 @@
             body: JSON.stringify({ mode: button.dataset.mode, monitor_id: activeMonitorId, pin })
           });
           $("mode-label").textContent = modeNames[result.mode];
+          $("mode-summary").textContent = modeNames[result.mode];
           feedback("");
         } catch { feedback("Moduswechsel abgelehnt: PIN prüfen."); }
       };
@@ -535,6 +1361,50 @@
       clearInterval(eventPoller);
       show("login");
     };
+    function updateNavigation() {
+      const route = location.hash.slice(1);
+      const requestedPage = dashboardPages.has(route) ? route : "overview";
+      const activePage = requestedPage === "admin" && $("admin-nav-link").hidden ? "overview" : requestedPage;
+      document.querySelectorAll(".page-view").forEach((page) => {
+        page.classList.toggle("active", page.id === `page-${activePage}`);
+      });
+      document.querySelectorAll("#dashboard-nav a").forEach((link) => {
+        if (link.hash === `#${activePage}`) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      });
+      if (activePage === "kiosks" && $("dashboard").style.display === "block") {
+        const refreshKiosks = () => loadKiosks().catch((error) => {
+          $("kiosk-list").textContent = `Tablet-Dashboards konnten nicht geladen werden: ${error.message}`;
+        });
+        refreshKiosks();
+        if (!kioskListPoller) kioskListPoller = setInterval(refreshKiosks, 30000);
+      } else {
+        clearInterval(kioskListPoller);
+        kioskListPoller = null;
+      }
+      if (activePage === "devices" && $("dashboard").style.display === "block") {
+        loadDevices().catch((error) => feedback(`Gerätestatus konnte nicht geladen werden: ${error.message}`));
+        clearInterval(deviceListPoller);
+        deviceListPoller = setInterval(() => {
+          loadDevices().catch((error) => feedback(`Gerätestatus konnte nicht aktualisiert werden: ${error.message}`));
+        }, 300000);
+      } else {
+        clearInterval(deviceListPoller);
+        deviceListPoller = null;
+      }
+      if (activePage === "admin" && $("dashboard").style.display === "block") {
+        loadAdmin().catch((error) => {
+          $("admin-access-note").textContent = `Administration nicht verfügbar: ${error.message}`;
+          $("admin-access-note").hidden = false;
+        });
+      } else if (activePage === "integrations" && $("dashboard").style.display === "block") {
+        loadHomeAssistantStatus().catch(() => {
+          $("ha-integration-status").textContent = "Integrationsstatus konnte nicht geladen werden.";
+        });
+      }
+    }
+    window.addEventListener("hashchange", updateNavigation);
+    updateNavigation();
     (async () => {
       try {
         const setup = await api("/api/v1/setup");

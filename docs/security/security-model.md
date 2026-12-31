@@ -6,14 +6,18 @@ NovoSecure may handle security alarms, device controls and private video. It mus
 
 ## Identity and authorization
 
-The planned multi-user model includes role-based permissions. Initial role concepts:
+User management supports role-based accounts. Current roles:
 
 - **Owner:** full installation ownership and recovery authority.
 - **Administrator:** manage users, devices and system settings within assigned permissions.
 - **Operator:** operate permitted devices, alarms and workflows.
 - **Viewer:** view permitted status and recordings without control privileges.
 
-Final permissions should be granular and deny by default.
+Owner and administrator accounts can use the administration APIs. Only owners
+can grant administrator privileges or change administrator accounts. Operators
+and viewers do not receive administrative access through these APIs. This is
+an initial role boundary, not a complete per-room or per-device permission
+matrix.
 
 ## Authentication and sessions
 
@@ -37,8 +41,26 @@ makes stored credentials unrecoverable. Access to decrypted credentials is
 limited to the Tapo adapter request that needs them. Never include
 credentials in logs, error messages, exports or ordinary API responses.
 
-Other integration credentials are not yet implemented; do not infer that
-they are protected by this Tapo-specific storage path.
+Home Assistant access tokens are encrypted at rest with the same key and
+authenticated encryption, using a distinct associated-data context. They are
+never returned by the Home Assistant status endpoint. The bridge disables
+HTTP redirects so a configured server cannot redirect an authorization
+header to another host. HTTPS is required except for HTTP loopback addresses
+on the NovoSecure host.
+
+## Tablet kiosk identities
+
+Kiosk enrollment codes are random, stored only as SHA-256 hashes, expire after
+10 minutes, and are consumed once when exchanged for a kiosk bearer token.
+The persistent kiosk token is also stored only as a hash server-side. Kiosk
+requests can read only the selected widgets and device allowlist; physical
+control is disabled by default and, when explicitly enabled, is limited to
+selected supported local Tapo plugs. Re-pairing replaces the current token;
+removing a kiosk revokes it immediately.
+
+The kiosk browser stores its scoped token in `localStorage` so the tablet can
+resume after a browser restart. Treat a kiosk as a managed device, use HTTPS,
+and revoke its identity if the tablet is lost or repurposed.
 
 ## Network security
 
@@ -53,7 +75,8 @@ they are protected by this Tapo-specific storage path.
 
 - Enforce per-user camera and recording permissions.
 - Create live sessions only on explicit user request.
-- Doorbell events may request a short, 30-second monitor display session.
+- Doorbell event visibility is owner/administrator configurable from 5 to 300
+  seconds (30 seconds by default).
 - Stop unused live sessions.
 - Protect recording URLs against unauthorized reuse.
 - Audit sensitive playback, export and deletion operations.

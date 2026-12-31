@@ -16,12 +16,13 @@ claim of compatibility with any particular device.
 |---|---|---|
 | Backend | One Rust/Axum process, HTTP API, PostgreSQL access and startup migrations | Logical services and integration adapters are not yet separated from the large `src/main.rs` module |
 | Database | Users, roles, sessions, device records/capabilities, settings, monitors, monitor controls, Tapo account metadata, rate-limit counters and security events are persisted | No durable device command queue, audit trail, notification queue, recording metadata or backup/restore flow |
-| Authentication | Owner bootstrap, Argon2id password hashes, expiring/revocable sessions, secure cookies, CSRF checks and login throttling | No user-management API or enforced role/permission matrix; owner checks are not general RBAC |
+| Authentication | Owner bootstrap, Argon2id password hashes, expiring/revocable sessions, secure cookies, CSRF checks, login throttling and admin-managed users with viewer/operator/administrator roles | No invitation flow, per-room/device permissions or complete RBAC policy |
 | Monitors | Monitor metadata and PIN hashes persist; PIN validation is rate-limited | No monitor display client/connection, camera assignment or physical monitor control |
-| Dashboard | Static HTML dashboard, setup/login forms, database status, device and monitor lists, event polling and browser-generated sounds | No WebSocket, playable video, durable room/scene management or confirmation from physical devices |
-| Security events | API-created doorbell/alarm records, active-event polling, acknowledgement and expiry; browser plays local sounds | No Reolink or sensor event ingestion; API events do not prove a physical event occurred |
+| Dashboard | Responsive glass-styled dashboard, setup/login, device/security/integration/admin/tablet views, database status and event polling | No WebSocket, durable room/scene management or invitation workflow |
+| Security events | API-created doorbell/alarm records, active-event polling, acknowledgement and expiry; doorbell visibility is configurable from 5 to 300 seconds; browser plays local sounds | No native Reolink or sensor event ingestion; API events do not prove a physical event occurred |
 | Generic devices | Manual device registration and listing, including capability records | No common adapter contract or verified device state/action lifecycle |
 | Tapo | Local discovery/import; encrypted account credential storage; on/off read and command/read-back code for P100, P105, P110, P115, P125 and TP10 | No Tapo hardware was available for this change; no cloud-account device import, event subscription, hub children or broad category support is claimed |
+| Home Assistant bridge | Encrypted Home Assistant bearer token, REST connectivity test, manual and five-minute entity sync, camera/light/switch/sensor import, switch/light command confirmation and camera snapshot proxy | Requires an independently running HA instance and the user-installed Tapo: Cameras Control component; no live video stream, complete device-registry import or physical hardware verification |
 | Cameras/media | Architecture documentation describes the target behavior | No camera adapter, camera credential storage, RTSP ingest, media server, browser stream, event-to-monitor routing or stream timeout implementation |
 | Alarm system | Security mode, event records and manual acknowledgement exist | No real sensor states, zones, exceptions, notification delivery or alarm worker |
 | Operations | Development Docker Compose starts PostgreSQL; CI runs Rust formatting, tests and Clippy | Compose has no media service and is development-only; no production service, backup/restore, update/rollback or recovery workflow |
@@ -66,6 +67,79 @@ capability model as a reference and test target. Do not add a Python runtime
 or bridge unless a required model/function is demonstrably missing from the
 Rust adapter; if that happens, isolate the Python worker behind the Rust
 adapter contract.
+
+### Online-account/cloud assessment
+
+The requested TP-Link FAQ describes **Third-Party Compatibility**, not a
+public account or device-control API. The option is off by default, is enabled
+in the Tapo app under **Me > Third-Party Services > Third-Party Compatibility**,
+and TP-Link explicitly says it does not guarantee third-party compatibility
+and warns that third-party apps may handle TP-Link credentials.
+
+Home Assistant's built-in TP-Link/Tapo integration is documented as local
+network polling; it is not a TP-Link-account cloud connector. The supplied
+`HomeAssistant-Tapo-Control-main.zip` is a separate Home Assistant custom
+component, **Tapo: Cameras Control**, focused on cameras, doorbells and
+chimes. It is Apache-2.0 licensed and depends on Home Assistant, `pytapo` and
+`python-kasa`; it is not a standalone Rust library and does not provide
+TP-Link-account cloud inventory. Its README says it is local-only, requires
+Third-Party Compatibility, warns against opening WAN ports, and recommends
+using only one integration against each camera due to connection conflicts.
+The component's broad entities include camera streams, ONVIF events, and
+camera controls; availability still depends on exact model and device
+capabilities.
+
+The researched cloud clients (`HallyAus/Tapo` and
+`piekstra/tplink-cloud-api`) describe unofficial, reverse-engineered V2
+account/device APIs, including app-level request signing, regional service
+discovery, MFA and refresh tokens. The cloud bridge reports polling
+(not real-time) and limits actual controls by device type; some categories
+are presence-only. These sources do not establish a TP-Link-supported public
+API or guarantee stability. Both cloud projects use GPL-3.0;
+`python-kasa` is GPL-3.0-or-later. No third-party implementation code or app
+signing material is copied into NovoSecure.
+
+The two requested Home Assistant integration references have different
+roles:
+
+1. Home Assistant's built-in TP-Link/Tapo integration is the reference for
+   local discovery/control of supported Tapo devices. NovoSecure should keep
+   its native Rust adapter rather than requiring Home Assistant for this path.
+2. The supplied **Tapo: Cameras Control** component is the reference for
+   local camera, doorbell and chime capabilities. NovoSecure now connects to
+   an independently running Home Assistant instance through its REST API;
+   the component itself must be installed and configured in Home Assistant.
+   The ZIP's Apache-2.0-licensed source is not copied into NovoSecure; its
+   `python-kasa` dependency has separate GPL-3.0-or-later terms.
+
+The user explicitly accepts TP-Link's third-party warning, so that warning
+alone is not a reason to reject an opt-in cloud connector. It remains
+important to disclose the unofficial API and polling behavior. No code or
+app-signing material from these GPL projects is copied into NovoSecure. The
+repository has no selected project license, so distribution implications
+must be resolved before adding/linking GPL implementation code.
+
+**Decision:** retain the local Rust adapter and use the supplied camera
+component through an explicit Home Assistant REST bridge. The component is
+not copied into NovoSecure or run by the Rust process: the user installs and
+configures it in Home Assistant, then connects that instance in NovoSecure.
+The bridge imports camera/light/switch/sensor entities, controls switches and
+lights, proxies camera snapshots, and syncs on demand and every five minutes. Failed syncs mark previously
+connected imported devices degraded; the UI reloads device state on entry
+and polls every five minutes (not real-time).
+It does not import Home Assistant's device registry/areas, provide continuous
+live video, or implement TP-Link cloud-account login. The bridge has not been
+verified against a live HA instance or physical devices. Keep these limits
+visible and do not claim device compatibility without testing.
+
+Sources:
+
+- [TP-Link Third-Party Compatibility FAQ](https://www.tp-link.com/us/support/faq/4416/)
+- [python-kasa documentation](https://python-kasa.readthedocs.io/en/latest/)
+- [HallyAus/Tapo cloud bridge](https://github.com/HallyAus/Tapo)
+- [piekstra/tplink-cloud-api](https://github.com/piekstra/tplink-cloud-api)
+- [Home Assistant Tapo integration](https://www.home-assistant.io/integrations/tplink_tapo/)
+- [HomeAssistant-Tapo-Control](https://github.com/JurajNyiri/HomeAssistant-Tapo-Control) (source archive supplied by the user)
 
 ### Tuya MQTT
 

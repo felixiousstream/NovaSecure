@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151c">
+  <title>NovoSecure Kiosk</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #eef2f7;
+      background: #10151c;
+      --panel: #1a222d;
+      --muted: #a4afbd;
+      --accent: #70d6b1;
+      --border: rgba(220, 226, 234, .14);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; isolation: isolate; background: radial-gradient(ellipse at top, #263340, #10151c 65%); }
+    body::before {
+      content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+      background: radial-gradient(ellipse at 12% 8%, rgba(112, 214, 177, .14), transparent 38%),
+        radial-gradient(ellipse at 90% 82%, rgba(91, 147, 226, .12), transparent 40%);
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      min-height: 5rem; padding: 1rem clamp(1rem, 4vw, 3rem);
+      border-bottom: 1px solid var(--border); background: rgba(16, 21, 28, .82);
+      position: sticky; top: 0; z-index: 1; backdrop-filter: blur(24px) saturate(145%);
+      -webkit-backdrop-filter: blur(24px) saturate(145%);
+    }
+    .header-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
+    @media (max-width: 560px) {
+      header { flex-wrap: wrap; }
+      .brand { flex: 1 1 100%; }
+      .header-actions { justify-content: flex-start; }
+    }
+    .brand { display: flex; align-items: center; gap: .8rem; }
+    .brand-mark {
+      display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .8rem;
+      color: #08130f; background: var(--accent); font-size: .82rem; font-weight: 900;
+    }
+    h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.8rem); letter-spacing: -.03em; }
+    h2 { margin: 0 0 .6rem; font-size: 1.05rem; }
+    .muted { color: var(--muted); }
+    main { width: min(1500px, 94vw); margin: 2rem auto 4rem; }
+    #connect-panel { max-width: 34rem; margin: 10vh auto; padding: clamp(1.3rem, 4vw, 2rem); }
+    .panel, .tile {
+      border: 1px solid var(--border); border-radius: 1.15rem; background: rgba(26, 34, 45, .66);
+      box-shadow: inset 0 1px rgba(255,255,255,.08), 0 18px 48px rgba(0, 0, 0, .24);
+      backdrop-filter: blur(22px) saturate(135%);
+      -webkit-backdrop-filter: blur(22px) saturate(135%);
+    }
+    .panel { padding: 1.35rem; }
+    .tile { padding: 1.2rem; }
+    .layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 1rem; }
+    .device-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: .8rem; }
+    .device-tile { display: grid; gap: .35rem; align-content: start; min-height: 10rem; }
+    .value { display: block; margin-top: .5rem; font-size: clamp(1.3rem, 2.5vw, 2rem); font-weight: 720; }
+    .event { padding: .8rem 0; border-top: 1px solid var(--border); }
+    .event:first-child { border-top: 0; }
+    label { display: block; margin: .7rem 0 .25rem; color: var(--muted); }
+    input, button {
+      min-height: 3rem; padding: .7rem .9rem; border: 1px solid var(--border); border-radius: .7rem;
+      color: inherit; background: rgba(34, 44, 56, .78); font: inherit;
+    }
+    input { width: 100%; }
+    button { cursor: pointer; font-weight: 650; }
+    button:hover { border-color: var(--accent); }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .primary { color: #08130f; border-color: var(--accent); background: var(--accent); }
+    .device-tile button { margin-top: .65rem; }
+    #message { min-height: 1.5rem; color: #ffb7bd; }
+    [hidden] { display: none !important; }
+    @media (min-width: 900px) { .device-tile { min-height: 12rem; padding: 1.5rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">NS</span>
+      <div>
+        <h1 id="kiosk-name">NovoSecure Kiosk</h1>
+        <span id="kiosk-location" class="muted"></span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="fullscreen" type="button">Vollbild</button>
+      <button id="disconnect" type="button" hidden>Tablet abmelden</button>
+    </div>
+  </header>
+  <main>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section id="connect-panel" class="panel">
+      <h1>Dieses Tablet verbinden</h1>
+      <p class="muted">Gib den einmalig angezeigten Kiosk-Code ein, den du beim Anlegen dieses Dashboards erhalten hast.</p>
+      <form id="connect-form">
+        <label for="pairing-token">Kiosk-Code</label>
+        <input id="pairing-token" type="password" autocomplete="off" required>
+        <button class="primary" type="submit">Dashboard öffnen</button>
+      </form>
+    </section>
+    <section id="dashboard" hidden>
+      <div id="widget-layout" class="layout"></div>
+      <p class="muted">Ansicht wird alle 15 Sekunden aktualisiert. Gerätezustände zeigen den zuletzt gespeicherten Stand, keinen Echtzeitstream.</p>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const tokenKey = "novosecure-kiosk-token";
+    let token = localStorage.getItem(tokenKey);
+    let refreshTimer = null;
+    let config = null;
+
+    async function request(path, options = {}, accessToken = token) {
+      const response = await fetch(path, {
+        credentials: "same-origin",
+        cache: "no-store",
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          ...(options.headers || {})
+        }
+      });
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+      }
+      return response.status === 204 ? null : response.json();
+    }
+
+    function showDisconnected(message = "") {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+      token = null;
+      localStorage.removeItem(tokenKey);
+      $("dashboard").hidden = true;
+      $("connect-panel").hidden = false;
+      $("disconnect").hidden = true;
+      $("message").textContent = message;
+    }
+
+    function createTile(title, content) {
+      const tile = document.createElement("article");
+      tile.className = "tile";
+      const heading = document.createElement("h2");
+      heading.textContent = title;
+      tile.append(heading, content);
+      return tile;
+    }
+
+    function render(data) {
+      config = data;
+      $("kiosk-name").textContent = data.name;
+      $("kiosk-location").textContent = data.location || "Persönliches Dashboard";
+      $("dashboard").hidden = false;
+      $("connect-panel").hidden = true;
+      $("disconnect").hidden = false;
+      $("message").textContent = "";
+      const layout = $("widget-layout");
+      layout.replaceChildren();
+
+      if (data.widgets.includes("security")) {
+        const status = document.createElement("span");
+        status.className = "value";
+        status.textContent = ({
+          home_disarmed: "Zuhause · unscharf",
+          home_armed: "Zuhause · scharf",
+          away_armed: "Abwesend · scharf"
+        })[data.security_mode] || "Status nicht verfügbar";
+        const note = document.createElement("p");
+        note.className = "muted";
+        note.textContent = "Sicherheitsstatus in NovoSecure";
+        const content = document.createElement("div");
+        content.append(status, note);
+        layout.append(createTile("Sicherheit", content));
+      }
+
+      if (data.widgets.includes("devices")) {
+        const deviceList = document.createElement("div");
+        deviceList.className = "device-list";
+        if (!data.devices.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted";
+          empty.textContent = "Für dieses Dashboard wurden keine Geräte ausgewählt.";
+          deviceList.append(empty);
+        }
+        for (const device of data.devices) {
+          const tile = document.createElement("article");
+          tile.className = "tile device-tile";
+          const name = document.createElement("h2");
+          name.textContent = device.name;
+          const details = document.createElement("span");
+          details.className = "muted";
+          details.textContent = `${device.manufacturer} · ${device.model}`;
+          const state = document.createElement("span");
+          state.className = "muted";
+          state.textContent = device.connection_status === "connected"
+            ? "Zuletzt verbunden"
+            : device.connection_status === "degraded"
+              ? "Letzter Verbindungsversuch gestört"
+              : device.connection_status === "disconnected"
+                ? "Zuletzt offline"
+                : "Status unbekannt";
+          tile.append(name, details, state);
+
+          if (device.capabilities.includes("switch.power")) {
+            const power = document.createElement("span");
+            power.className = "value";
+            power.textContent = device.switch_power === null
+              ? "Letzter Gerätestand unbekannt"
+              : device.switch_power ? "Letzter Stand: Ein" : "Letzter Stand: Aus";
+            tile.append(power);
+            if (config.controls_enabled && device.integration === "tapo") {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.textContent = device.switch_power === true ? "Ausschalten" : "Einschalten";
+              button.onclick = async () => {
+                button.disabled = true;
+                try {
+                  await request(`/api/v1/kiosk/devices/${device.id}/power`, {
+                    method: "PUT",
+                    body: JSON.stringify({ enabled: !device.switch_power })
+                  });
+                  await refresh();
+                } catch (error) {
+                  $("message").textContent = `Gerät konnte nicht geschaltet werden: ${error.message}`;
+                  button.disabled = false;
+                }
+              };
+              tile.append(button);
+            }
+          }
+          deviceList.append(tile);
+        }
+        layout.append(createTile("Geräte", deviceList));
+      }
+
+      if (data.widgets.includes("events")) {
+        const events = document.createElement("div");
+        if (!data.events.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted";
+          empty.textContent = "Keine aktuellen Ereignisse.";
+          events.append(empty);
+        }
+        for (const event of data.events) {
+          const item = document.createElement("div");
+          item.className = "event";
+          const title = document.createElement("strong");
+          title.textContent = event.title;
+          const detail = document.createElement("p");
+          detail.className = "muted";
+          detail.textContent = `${event.kind === "alarm" ? "Alarm" : "Klingelereignis"} · ${new Date(event.created_at).toLocaleString()}`;
+          item.append(title, detail);
+          events.append(item);
+        }
+        layout.append(createTile("Aktuelle Ereignisse", events));
+      }
+    }
+
+    async function refresh() {
+      if (!token) return;
+      try {
+        render(await request("/api/v1/kiosk/dashboard"));
+      } catch (error) {
+        if (error.message.includes("401") || error.message.includes("404")) {
+          showDisconnected("Dieser Kiosk-Code ist ungültig oder wurde widerrufen. Bitte erneut verbinden.");
+        } else {
+          $("message").textContent = `Dashboard kann nicht aktualisiert werden: ${error.message}`;
+        }
+      }
+    }
+
+    $("connect-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const submittedToken = $("pairing-token").value.trim();
+      try {
+        const paired = await request("/api/v1/kiosk/pair", {
+          method: "POST",
+          body: JSON.stringify({ pairing_code: submittedToken })
+        }, null);
+        token = paired.token;
+        localStorage.setItem(tokenKey, token);
+        $("pairing-token").value = "";
+        render(paired.dashboard);
+        clearInterval(refreshTimer);
+        refreshTimer = setInterval(refresh, 15000);
+      } catch (error) {
+        $("pairing-token").value = "";
+        $("message").textContent = `Verbindung fehlgeschlagen: ${error.message}`;
+      }
+    };
+
+    $("disconnect").onclick = async () => {
+      try {
+        await request("/api/v1/kiosk/logout", { method: "POST" });
+        showDisconnected("Tablet abgemeldet. Für eine neue Verbindung muss ein Besitzer einen neuen Code erstellen.");
+      } catch (error) {
+        showDisconnected(`Lokale Anmeldung beendet; Serverzugriff konnte nicht bestätigt widerrufen werden: ${error.message}`);
+      }
+    };
+    $("fullscreen").onclick = async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch (error) {
+        $("message").textContent = `Vollbildmodus konnte nicht aktiviert werden: ${error.message}`;
+      }
+    };
+    if (token) {
+      $("connect-panel").hidden = true;
+      refresh();
+      refreshTimer = setInterval(refresh, 15000);
+    }
+  </script>
+</body>
+</html>
