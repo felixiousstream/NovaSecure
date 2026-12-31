@@ -78,6 +78,7 @@
 <body>
   <header><strong>NovoSecure</strong><span class="muted">Lokales Zuhause, im Blick</span></header>
   <main>
+    <div id="feedback" role="status" aria-live="polite"></div>
     <section id="setup" class="card">
       <h1>Einrichtung</h1>
       <p class="muted">Wir richten zuerst den Besitzerzugang und die geschützte Monitor-PIN ein.</p>
@@ -85,7 +86,8 @@
         <div id="owner-fields">
           <label for="owner-name">Anzeigename</label><input id="owner-name" autocomplete="name" required>
           <label for="owner-email">E-Mail</label><input id="owner-email" type="email" autocomplete="username" required>
-          <label for="owner-password">Passwort (mindestens 12 Zeichen)</label><input id="owner-password" type="password" minlength="12" autocomplete="new-password" required>
+          <label for="owner-password">Passwort (mindestens 8 Zeichen)</label><input id="owner-password" type="password" minlength="8" autocomplete="new-password" required>
+          <label for="owner-password-confirm">Passwort wiederholen</label><input id="owner-password-confirm" type="password" minlength="8" autocomplete="new-password" required>
         </div>
         <label for="monitor-name">Monitorname</label><input id="monitor-name" value="Zuhause" required>
         <label for="monitor-pin">Monitor-PIN (4–8 Ziffern)</label><input id="monitor-pin" inputmode="numeric" pattern="[0-9]{4,8}" required>
@@ -105,7 +107,6 @@
     <section id="dashboard">
       <h1>Guten Tag</h1>
       <p class="muted">Dein Zuhause auf einen Blick.</p>
-      <div id="feedback" role="status"></div>
       <div id="events" aria-live="assertive"></div>
       <div class="grid">
         <article class="card">
@@ -190,7 +191,7 @@
         headers
       });
       if (!response.ok) throw new Error((await response.text()) || `${response.status}`);
-      if (response.status === 204) return null;
+      if (response.status === 204 || response.status === 201) return null;
       const result = await response.json();
       if (result.csrf_token) sessionStorage.setItem("csrf_token", result.csrf_token);
       return result;
@@ -412,6 +413,10 @@
         const email = $("owner-email").value.trim();
         const password = $("owner-password").value;
         if ($("owner-fields").style.display !== "none") {
+          if (password !== $("owner-password-confirm").value) {
+            feedback("Die Passwörter stimmen nicht überein.");
+            return;
+          }
           await api("/api/v1/auth/bootstrap", {
             method: "POST",
             body: JSON.stringify({ email, password, display_name: $("owner-name").value.trim() })
@@ -537,8 +542,10 @@
           show("setup");
           if (setup.owner_exists) {
             $("owner-fields").style.display = "none";
+            $("owner-name").required = false;
             $("owner-email").required = false;
             $("owner-password").required = false;
+            $("owner-password-confirm").required = false;
             $("owner-email").value = prompt("Owner-E-Mail für die Einrichtung:") || "";
             $("owner-password").value = prompt("Owner-Passwort:") || "";
           }

@@ -5,7 +5,7 @@ use argon2::{
 use axum::{
     Json, Router,
     http::header,
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Redirect},
     routing::get,
 };
 use chrono::{Duration, Utc};
@@ -107,8 +107,8 @@ fn app(database: Option<PgPool>) -> Router {
         })
 }
 
-async fn root() -> &'static str {
-    "NovoSecure API"
+async fn root() -> Redirect {
+    Redirect::temporary("/dashboard")
 }
 
 async fn dashboard() -> Html<&'static str> {
@@ -290,7 +290,7 @@ async fn bootstrap_owner(
         .database
         .ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
     if input.email.trim().is_empty()
-        || input.password.len() < 12
+        || input.password.chars().count() < 8
         || input.display_name.trim().is_empty()
     {
         return Err(axum::http::StatusCode::BAD_REQUEST);
@@ -1826,13 +1826,20 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn root_is_available() {
+    async fn root_redirects_to_dashboard() {
         let response = app(None)
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap(),
+            "/dashboard"
+        );
     }
 
     #[tokio::test]

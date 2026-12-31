@@ -61,7 +61,7 @@ By default it listens on `127.0.0.1:8080`. Set `NOVOSECURE_BIND` to change the b
 
 Available endpoints:
 
-- `GET /` — API availability
+- `GET /` — redirects to the browser dashboard
 - `GET /dashboard` — browser dashboard and first-start setup
 - `GET /assets/dashboard-background.png` — bundled dashboard background image
 - `GET /api/v1/health` — service health
