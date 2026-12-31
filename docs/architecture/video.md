@@ -18,6 +18,14 @@ A sleeping camera cannot provide historical frames that it never recorded or ret
 
 A live session is established only when an authenticated user opens a camera view. When the view is closed, the live session should be stopped after a short configurable grace period.
 
+### Doorbell display
+
+A doorbell event requests a monitor display for 30 seconds and plays a
+non-intrusive chime in the active dashboard. The event contract carries the
+source device so a compatible camera stream can be selected. The actual
+browser video transport remains dependent on a tested camera/media adapter;
+an event notification alone does not provide a playable stream.
+
 ## Stream and media handling
 
 - Prefer storing the original camera stream without transcoding.
@@ -74,3 +82,8 @@ For example, four cameras at 4 Mbit/s each require approximately 172.8 GB per da
 ## Important limitations
 
 Battery cameras may only provide event clips, may sleep between events, or may require proprietary cloud/app access. NovoSecure must not imply that every camera supports 24/7 recording, direct streaming or direct SD retrieval.
+
+In the current implementation, there is no camera adapter or media service:
+the dashboard cannot display a camera stream, and an API-created doorbell
+event does not establish a stream. The documented 30-second doorbell behavior
+is a target, not a working media feature.

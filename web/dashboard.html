@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NovoSecure</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #eef2f7;
+      --panel: #1a222d;
+      --muted: #a4afbd;
+      --accent: #70d6b1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: #10151c;
+      background-image:
+        linear-gradient(115deg, rgba(10, 14, 20, .84), rgba(15, 19, 26, .72)),
+        url("/assets/dashboard-background.png");
+      background-position: center;
+      background-size: cover;
+      background-attachment: fixed;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 1rem 5vw; border-bottom: 1px solid rgba(220, 226, 234, .14);
+      background: rgba(15, 19, 26, .58);
+      backdrop-filter: blur(12px);
+    }
+    header strong { font-size: 1.15rem; letter-spacing: .03em; }
+    main { width: min(1050px, 92vw); margin: 2rem auto; }
+    h1 { margin-bottom: .2rem; }
+    .muted { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+    .device-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .75rem; }
+    .device-tile { padding: .9rem; border-radius: .75rem; background: rgba(255,255,255,.055); }
+    .device-tile strong, .device-tile span { display: block; }
+    .control-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .55rem 0; border-bottom: 1px solid rgba(220,226,234,.1); }
+    .control-row:last-child { border-bottom: 0; }
+    .control-form { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid rgba(220,226,234,.14); }
+    .control-form select { display: block; width: 100%; margin: .25rem 0 .85rem; padding: .7rem .85rem; border-radius: .65rem; border: 1px solid #394655; color: inherit; background: #222c38; font: inherit; }
+    .card {
+      padding: 1.2rem;
+      border: 1px solid rgba(220, 226, 234, .17);
+      border-radius: 1rem;
+      background: rgba(22, 28, 37, .82);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, .2);
+      backdrop-filter: blur(16px);
+    }
+    .modes, .actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+    button, input {
+      padding: .7rem .85rem; border-radius: .65rem; border: 1px solid #394655;
+      font: inherit; color: inherit; background: #222c38;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.primary { color: #08130f; border-color: var(--accent); background: var(--accent); font-weight: 700; }
+    input { display: block; width: 100%; margin: .25rem 0 .85rem; }
+    label { color: var(--muted); font-size: .9rem; }
+    .notice { padding: 1rem; border-radius: .8rem; margin: 1rem 0; background: #293340; }
+    .alarm { background: #762f39; border: 1px solid #e95f6e; }
+    .bell { background: #26483d; border: 1px solid #70d6b1; }
+    #events:empty { display: none; }
+    #login, #setup, #dashboard { display: none; }
+    #feedback { min-height: 1.5rem; color: #ffb7bd; }
+    .small { font-size: .9rem; }
+    @media (max-width: 520px) {
+      body { background-attachment: scroll; }
+      header { padding-inline: 4vw; }
+      main { margin-top: 1.2rem; }
+    }
+  </style>
+</head>
+<body>
+  <header><strong>NovoSecure</strong><span class="muted">Lokales Zuhause, im Blick</span></header>
+  <main>
+    <div id="feedback" role="status" aria-live="polite"></div>
+    <section id="setup" class="card">
+      <h1>Einrichtung</h1>
+      <p class="muted">Wir richten zuerst den Besitzerzugang und die geschützte Monitor-PIN ein.</p>
+      <form id="setup-form">
+        <div id="owner-fields">
+          <label for="owner-name">Anzeigename</label><input id="owner-name" autocomplete="name" required>
+          <label for="owner-email">E-Mail</label><input id="owner-email" type="email" autocomplete="username" required>
+          <label for="owner-password">Passwort (mindestens 8 Zeichen)</label><input id="owner-password" type="password" minlength="8" autocomplete="new-password" required>
+          <label for="owner-password-confirm">Passwort wiederholen</label><input id="owner-password-confirm" type="password" minlength="8" autocomplete="new-password" required>
+        </div>
+        <label for="monitor-name">Monitorname</label><input id="monitor-name" value="Zuhause" required>
+        <label for="monitor-pin">Monitor-PIN (4–8 Ziffern)</label><input id="monitor-pin" inputmode="numeric" pattern="[0-9]{4,8}" required>
+        <button class="primary">Einrichtung abschließen</button>
+      </form>
+    </section>
+
+    <section id="login" class="card">
+      <h1>Anmelden</h1>
+      <form id="login-form">
+        <label for="login-email">E-Mail</label><input id="login-email" type="email" autocomplete="username" required>
+        <label for="login-password">Passwort</label><input id="login-password" type="password" autocomplete="current-password" required>
+        <button class="primary">Anmelden</button>
+      </form>
+    </section>
+
+    <section id="dashboard">
+      <h1>Guten Tag</h1>
+      <p class="muted">Dein Zuhause auf einen Blick.</p>
+      <div id="events" aria-live="assertive"></div>
+      <div class="grid">
+        <article class="card">
+          <h2>Sicherheitsmodus</h2>
+          <p id="mode-label" class="muted">Lade Status …</p>
+          <div class="modes">
+            <button data-mode="home_disarmed">Zuhause · kein Alarm</button>
+            <button data-mode="home_armed">Zuhause · Alarm</button>
+            <button data-mode="away_armed">Außer Haus</button>
+          </div>
+        </article>
+        <article class="card">
+          <h2>Monitore</h2>
+          <div id="monitors" class="muted">Lade …</div>
+          <div id="monitor-controls"></div>
+          <form id="control-form" class="control-form">
+            <label for="control-name">Virtuellen Status hinzufügen (keine Gerätesteuerung)</label>
+            <input id="control-name" placeholder="z. B. Flurlicht" required>
+            <label for="control-kind">Gerätetyp</label>
+            <select id="control-kind">
+              <option value="light">Licht</option>
+              <option value="switch">Steckdose / Schalter</option>
+              <option value="alarm">Alarm</option>
+              <option value="other">Sonstiges</option>
+            </select>
+            <button type="submit">Hinzufügen</button>
+          </form>
+        </article>
+        <article class="card">
+          <h2>System</h2>
+          <div id="system-status" class="muted">Lade Status …</div>
+        </article>
+      </div>
+      <article class="card" style="margin-top:1rem">
+        <h2>Geräte</h2>
+        <p class="muted small">Hier siehst du die registrierten Geräte. Schalter im Monitor speichern ihren gewünschten Zustand; die Ansteuerung echter Geräte benötigt jeweils einen passenden Adapter.</p>
+        <div id="devices" class="device-grid"></div>
+        <div class="grid" style="margin-top:1rem">
+          <form id="device-form" class="device-tile">
+            <h3>Gerät manuell hinzufügen</h3>
+            <label for="device-name">Anzeigename</label><input id="device-name" required>
+            <label for="device-manufacturer">Hersteller</label><input id="device-manufacturer" placeholder="z. B. Reolink" required>
+            <label for="device-model">Modell</label><input id="device-model" required>
+            <label for="device-firmware">Firmware (optional)</label><input id="device-firmware">
+            <button type="submit">Gerät speichern</button>
+          </form>
+          <form id="tapo-form" class="device-tile">
+            <h3>Tapo im lokalen Netz suchen</h3>
+            <p class="muted small">Sucht lokal erreichbare Tapo-Geräte. Zugangsdaten werden verschlüsselt gespeichert; NOVOSECURE_SECRETS_KEY muss serverseitig gesetzt sein. Dies ist keine Cloud-Kontosynchronisierung.</p>
+            <label for="tapo-email">Tapo-Konto E-Mail</label><input id="tapo-email" type="email" autocomplete="username" required>
+            <label for="tapo-password">Tapo-Konto Passwort</label><input id="tapo-password" type="password" autocomplete="off" required>
+            <label for="tapo-target">Netzwerk-Broadcast oder Geräte-IP</label><input id="tapo-target" placeholder="z. B. 192.168.1.255" required>
+            <button type="submit">Suche starten</button>
+          </form>
+        </div>
+      </article>
+      <p class="actions"><button id="logout">Abmelden</button></p>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const modeNames = {
+      home_disarmed: "Zuhause · kein Alarm",
+      home_armed: "Zuhause · Alarm aktiviert",
+      away_armed: "Außer Haus · Alarm aktiviert"
+    };
+    const seen = new Set();
+    let activeMonitorId = null;
+    let activeMonitors = [];
+    let audioContext = null;
+    let alarmTimer = null;
+    let eventPoller = null;
+    let alarmGeneration = 0;
+
+    async function api(path, options = {}) {
+      const csrfToken = sessionStorage.getItem("csrf_token");
+      const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+      const response = await fetch(path, {
+        credentials: "same-origin",
+        ...options,
+        headers
+      });
+      if (!response.ok) throw new Error((await response.text()) || `${response.status}`);
+      if (response.status === 204 || response.status === 201) return null;
+      const result = await response.json();
+      if (result.csrf_token) sessionStorage.setItem("csrf_token", result.csrf_token);
+      return result;
+    }
+    function show(section) {
+      for (const id of ["setup", "login", "dashboard"]) $(id).style.display = id === section ? "block" : "none";
+    }
+    function feedback(message = "") { $("feedback").textContent = message; }
+    function ensureAudio() {
+      audioContext ||= new AudioContext();
+      if (audioContext.state === "suspended") audioContext.resume();
+      return audioContext;
+    }
+    function tone(frequency, duration, volume = .08, type = "sine") {
+      const context = ensureAudio();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = type;
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(volume, context.currentTime);
+      gain.gain.exponentialRampToValueAtTime(.001, context.currentTime + duration);
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + duration);
+    }
+    function chime() {
+      tone(880, .45, .07);
+      setTimeout(() => tone(1175, .55, .06), 170);
+      setTimeout(() => tone(1568, .65, .05), 340);
+    }
+    function siren(until) {
+      stopSiren();
+      const generation = alarmGeneration;
+      clearInterval(alarmTimer);
+      const stopAt = new Date(until).getTime();
+      alarmTimer = setInterval(() => {
+        const remaining = stopAt - Date.now();
+        if (remaining <= 0) return stopSiren();
+        tone(410, Math.min(.28, remaining / 1000), .13, "sawtooth");
+        setTimeout(() => {
+          const secondRemaining = stopAt - Date.now();
+          if (generation === alarmGeneration && secondRemaining > 0) {
+            tone(560, Math.min(.28, secondRemaining / 1000), .13, "sawtooth");
+          }
+        }, 300);
+      }, 650);
+    }
+    function stopSiren() {
+      alarmGeneration += 1;
+      clearInterval(alarmTimer);
+      alarmTimer = null;
+    }
+    async function loadDashboard() {
+      show("dashboard");
+      try {
+        const csrf = await api("/api/v1/auth/csrf");
+        sessionStorage.setItem("csrf_token", csrf.csrf_token);
+        const [mode, monitors, status] = await Promise.all([
+          api("/api/v1/security/mode"), api("/api/v1/monitors"), api("/api/v1/monitoring/status"), loadDevices()
+        ]);
+        $("mode-label").textContent = modeNames[mode.mode];
+        activeMonitors = monitors;
+        activeMonitorId = monitors[0]?.id || null;
+        const monitorList = $("monitors");
+        monitorList.replaceChildren();
+        if (!monitors.length) {
+          monitorList.textContent = "Noch kein Monitor eingerichtet";
+        } else {
+          for (const monitor of monitors) {
+            const label = document.createElement("p");
+            label.className = "muted";
+            label.textContent = `${monitor.name}${monitor.location ? ` · ${monitor.location}` : ""}`;
+            monitorList.append(label);
+          }
+          await loadControls();
+        }
+        $("system-status").textContent = `${status.status} · ${status.devices} Geräte · ${status.active_sessions} Sitzungen`;
+        pollEvents();
+        clearInterval(eventPoller);
+        eventPoller = setInterval(pollEvents, 1200);
+      } catch {
+        show("login");
+      }
+    }
+    async function loadDevices() {
+      const devices = await api("/api/v1/devices");
+      const container = $("devices");
+      container.replaceChildren();
+      if (!devices.length) {
+        container.textContent = "Noch keine Geräte hinzugefügt.";
+        return;
+      }
+      const powerStates = await Promise.all(devices.map(async (device) => {
+        if (!device.capabilities.includes("switch.power")) return null;
+        try {
+          return await api(`/api/v1/integrations/tapo/devices/${device.id}/power`);
+        } catch {
+          return null;
+        }
+      }));
+      for (const [index, device] of devices.entries()) {
+        const tile = document.createElement("div");
+        tile.className = "device-tile";
+        const name = document.createElement("strong");
+        name.textContent = device.name;
+        const details = document.createElement("span");
+        details.className = "muted small";
+        details.textContent = `${device.manufacturer} · ${device.model}`;
+        const state = document.createElement("span");
+        state.className = "muted small";
+        const powerState = powerStates[index];
+        state.textContent = device.capabilities.includes("switch.power")
+          ? powerState ? `${device.connection_status} · ${powerState.enabled ? "Ein" : "Aus"}`
+            : `${device.connection_status} · Gerätezustand nicht erreichbar`
+          : device.connection_status;
+        tile.append(name, details, state);
+        if (device.capabilities.includes("switch.power")) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.disabled = !powerState;
+          button.textContent = powerState
+            ? powerState.enabled ? "Ausschalten" : "Einschalten"
+            : "Nicht erreichbar";
+          button.onclick = async () => {
+            try {
+              const result = await api(`/api/v1/integrations/tapo/devices/${device.id}/power`, {
+                method: "PUT",
+                body: JSON.stringify({ enabled: !powerState.enabled })
+              });
+              feedback(result.confirmed ? "" : `Gerät meldet weiterhin ${result.enabled ? "Ein" : "Aus"}.`);
+              await loadDevices();
+            } catch (error) {
+              feedback(`Tapo-Befehl nicht bestätigt: ${error.message}`);
+              await loadDevices();
+            }
+          };
+          tile.append(button);
+        }
+        container.append(tile);
+      }
+    }
+    async function loadControls() {
+      const container = $("monitor-controls");
+      container.replaceChildren();
+      for (const monitor of activeMonitors) {
+        const title = document.createElement("p");
+        title.className = "small";
+        title.textContent = `Virtuelle Statuswerte · ${monitor.name} (keine Gerätesteuerung)`;
+        container.append(title);
+        const controls = await api(`/api/v1/monitors/${monitor.id}/controls`);
+        for (const control of controls) {
+          const row = document.createElement("div");
+          row.className = "control-row";
+          const label = document.createElement("span");
+          label.textContent = `${control.name} · ${control.enabled ? "Ein" : "Aus"}`;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = control.enabled ? "Ausschalten" : "Einschalten";
+          button.onclick = async () => {
+            const pin = prompt(`PIN für ${monitor.name} eingeben:`);
+            if (pin === null) return;
+            try {
+              await api(`/api/v1/monitors/${monitor.id}/controls/${control.id}/state`, {
+                method: "PUT",
+                body: JSON.stringify({ pin, enabled: !control.enabled })
+              });
+              await loadControls();
+              feedback("");
+            } catch {
+              feedback("Schalter nicht geändert: PIN prüfen.");
+            }
+          };
+          row.append(label, button);
+          container.append(row);
+        }
+      }
+    }
+    async function pollEvents() {
+      try {
+        const events = await api("/api/v1/security/events/active");
+        for (const event of events) {
+          if (seen.has(event.id)) continue;
+          seen.add(event.id);
+          const item = document.createElement("article");
+          item.className = `notice ${event.kind === "alarm" ? "alarm" : "bell"}`;
+          const title = document.createElement("strong");
+          title.textContent = event.title;
+          item.append(title);
+          if (event.kind === "doorbell") {
+            const detail = document.createElement("p");
+            detail.textContent = "Klingelton · Monitor wird 30 Sekunden hervorgehoben. Der Kamerastream benötigt noch einen passenden Geräte-/WebRTC-Adapter.";
+            item.append(detail);
+            chime();
+            setTimeout(() => item.remove(), Math.max(0, new Date(event.expires_at) - Date.now()));
+          } else {
+            const detail = document.createElement("p");
+            detail.textContent = "Warnton · endet nach spätestens 60 Sekunden oder beim Bestätigen.";
+            const stop = document.createElement("button");
+            stop.textContent = "Alarm bestätigen / Ton stoppen";
+            stop.onclick = async () => {
+              await api(`/api/v1/security/events/${event.id}/acknowledge`, { method: "POST" });
+              stopSiren();
+              item.remove();
+            };
+            item.append(detail, stop);
+            siren(event.expires_at);
+            setTimeout(() => { stopSiren(); item.remove(); }, Math.max(0, new Date(event.expires_at) - Date.now()));
+          }
+          $("events").prepend(item);
+        }
+      } catch (error) {
+        $("system-status").textContent = `Ereignisstatus nicht erreichbar: ${error.message}`;
+      }
+    }
+    $("setup-form").onsubmit = async (event) => {
+      event.preventDefault();
+      feedback("");
+      try {
+        const email = $("owner-email").value.trim();
+        const password = $("owner-password").value;
+        if ($("owner-fields").style.display !== "none") {
+          if (password !== $("owner-password-confirm").value) {
+            feedback("Die Passwörter stimmen nicht überein.");
+            return;
+          }
+          await api("/api/v1/auth/bootstrap", {
+            method: "POST",
+            body: JSON.stringify({ email, password, display_name: $("owner-name").value.trim() })
+          });
+        }
+        await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+        const monitors = await api("/api/v1/monitors");
+        if (!monitors.length) {
+          await api("/api/v1/monitors", {
+            method: "POST",
+            body: JSON.stringify({
+              name: $("monitor-name").value.trim(),
+              pin: $("monitor-pin").value
+            })
+          });
+        }
+        await api("/api/v1/setup", { method: "POST" });
+        ensureAudio();
+        await loadDashboard();
+      } catch (error) {
+        feedback(`Einrichtung fehlgeschlagen: ${error.message}`);
+      }
+    };
+    $("login-form").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        await api("/api/v1/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: $("login-email").value, password: $("login-password").value })
+        });
+        ensureAudio();
+        await loadDashboard();
+      } catch { feedback("Anmeldung fehlgeschlagen."); }
+    };
+    $("control-form").onsubmit = async (event) => {
+      event.preventDefault();
+      if (!activeMonitorId) return feedback("Kein Monitor konfiguriert.");
+      try {
+        await api(`/api/v1/monitors/${activeMonitorId}/controls`, {
+          method: "POST",
+          body: JSON.stringify({
+            name: $("control-name").value.trim(),
+            kind: $("control-kind").value,
+            enabled: false
+          })
+        });
+        $("control-name").value = "";
+        await loadControls();
+        feedback("");
+      } catch {
+        feedback("Schalter konnte nicht angelegt werden. Dafür ist aktuell ein Owner-Konto erforderlich.");
+      }
+    };
+    $("device-form").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        await api("/api/v1/devices", {
+          method: "POST",
+          body: JSON.stringify({
+            name: $("device-name").value.trim(),
+            manufacturer: $("device-manufacturer").value.trim(),
+            model: $("device-model").value.trim(),
+            firmware: $("device-firmware").value.trim() || null
+          })
+        });
+        event.target.reset();
+        await loadDevices();
+        feedback("Gerät registriert.");
+      } catch {
+        feedback("Gerät konnte nicht registriert werden. Bitte Eingaben und Datenbank prüfen.");
+      }
+    };
+    $("tapo-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const email = $("tapo-email").value.trim();
+      const passwordInput = $("tapo-password");
+      try {
+        await api("/api/v1/integrations/tapo/accounts", {
+          method: "POST",
+          body: JSON.stringify({ email, password: passwordInput.value })
+        });
+        const result = await api("/api/v1/integrations/tapo/sync", {
+          method: "POST",
+          body: JSON.stringify({
+            email,
+            target: $("tapo-target").value.trim(),
+            timeout_seconds: 10
+          })
+        });
+        passwordInput.value = "";
+        await loadDevices();
+        feedback(`Tapo-Suche abgeschlossen: ${result.discovered} kompatible Geräte gefunden.`);
+      } catch {
+        passwordInput.value = "";
+        feedback("Tapo-Suche fehlgeschlagen. Prüfe Konto, Netzwerkziel und Gerätekompatibilität.");
+      }
+    };
+    document.querySelectorAll("[data-mode]").forEach((button) => {
+      button.onclick = async () => {
+        if (!activeMonitorId) return feedback("Kein Monitor mit PIN konfiguriert.");
+        const pin = prompt("Monitor-PIN eingeben:");
+        if (pin === null) return;
+        try {
+          const result = await api("/api/v1/security/mode", {
+            method: "PUT",
+            body: JSON.stringify({ mode: button.dataset.mode, monitor_id: activeMonitorId, pin })
+          });
+          $("mode-label").textContent = modeNames[result.mode];
+          feedback("");
+        } catch { feedback("Moduswechsel abgelehnt: PIN prüfen."); }
+      };
+    });
+    $("logout").onclick = async () => {
+      await api("/api/v1/auth/logout", { method: "POST" });
+      sessionStorage.removeItem("csrf_token");
+      clearInterval(eventPoller);
+      show("login");
+    };
+    (async () => {
+      try {
+        const setup = await api("/api/v1/setup");
+        if (!setup.complete) {
+          show("setup");
+          if (setup.owner_exists) {
+            $("owner-fields").style.display = "none";
+            $("owner-name").required = false;
+            $("owner-email").required = false;
+            $("owner-password").required = false;
+            $("owner-password-confirm").required = false;
+            $("owner-email").value = prompt("Owner-E-Mail für die Einrichtung:") || "";
+            $("owner-password").value = prompt("Owner-Passwort:") || "";
+          }
+        } else {
+          await loadDashboard();
+        }
+      } catch { show("login"); }
+    })();
+  </script>
+</body>
+</html>
